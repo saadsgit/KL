@@ -2,6 +2,8 @@
 
 A live 3D map of Kuala Lumpur's public transport, in the spirit of [Mini Tokyo 3D](https://minitokyo3d.com).
 
+**Live site: [saadsgit.github.io/KL](https://saadsgit.github.io/KL/)**
+
 ![KL Transit 3D at night](docs/night.jpg)
 
 ![KLCC by day](docs/day.jpg)
@@ -35,9 +37,15 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-`npm run build` writes a static site to `web/dist` that any static host can serve (GitHub Pages, Netlify, Cloudflare Pages). There is no backend: the browser reads the live feed straight from data.gov.my, which allows cross-origin requests.
+`npm run build` writes a static site to `web/dist`. There is no backend: the browser reads the live feed straight from data.gov.my, which allows cross-origin requests.
 
 Controls: drag to pan, scroll to zoom, right-drag or Ctrl + drag to tilt and rotate. Click a vehicle for details, then **Follow** to ride along. Click a line in the legend to focus on it.
+
+## Deploy
+
+`.github/workflows/deploy.yml` builds the site for every pull request. For every push to `main` it also publishes `web/dist` to the `gh-pages` branch, which GitHub Pages serves at [saadsgit.github.io/KL](https://saadsgit.github.io/KL/). The site is updated a minute or two after a push.
+
+Other static hosts (Netlify, Cloudflare Pages) work too: set the base directory to `web`, the build command to `npm run build` and the output directory to `dist`.
 
 ## Data pipeline (Python)
 
@@ -72,6 +80,8 @@ Gaps are only counted while the collector was recording and the timetable had se
 ## Project layout
 
 ```
+.github/workflows/
+  deploy.yml         build pull requests, publish main to GitHub Pages
 pipeline/
   common.py          GTFS reading, geometry, polyline encoding, calendars
   build_static.py    GTFS static -> web/public/data/rail.json and bus.json
