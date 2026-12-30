@@ -56,11 +56,39 @@ pip install -r requirements.txt
 
 python build_static.py --refresh   # re-download GTFS static, rebuild web/public/data/{rail,bus}.json
 python collector.py                # record live bus positions to data/positions.sqlite (Ctrl+C to stop)
+python load_chunks.py DIR          # or: add pieces recorded by scheduled_collect.py (see below)
 python reliability.py              # write web/public/data/reliability.json from what was recorded
 python -m pytest tests             # unit tests
 ```
 
 Run `collector.py` on an always-on machine (a spare laptop, a Raspberry Pi, a small VPS, or the e2-micro VM in Google Cloud's free tier) for a few days before trusting the reliability numbers. It polls each feed every 30 s, logs every poll so recording gaps are never mistaken for bus gaps, and stores roughly 60-90 MB a day (about 124 bytes per bus report, at 0.5-0.75 million reports a day). GitHub Actions is not a good home for it: [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) limit Actions to developing and testing a project, and rule out using it as part of a serverless application.
+
+### Recording with an hourly scheduled task
+
+Schedulers that can only start a job once an hour, such as a Kiro Web scheduled task, can run `pipeline/scheduled_collect.py` instead. Each run calls it until it prints `DONE`. The first call sets the run's end to 6 minutes past the next hour, so runs overlap and nothing is lost while the next one starts. Each call records for up to 25 minutes, polling every 30 s like `collector.py`, and pushes the piece as two gzipped CSV files to the `data` branch. It installs its own dependencies on first use. The `data` branch grows by about 10 MB a day; `load_chunks.py` turns it into the database `reliability.py` reads.
+
+How often and how long, measured on the 30 Dec recording and the timetable:
+
+- **How often:** every 30 s, the rate the feed updates. Snapshots every minute still time a bus at a stop within 18 s for 90% of passes; every 2 minutes within 39 s; every 5 minutes within 85 s. At 5 minutes, 1 gap between buses in 10 is off by 2.4 minutes or more, as large as the bunching threshold on a route that runs every 10 minutes.
+- **How long:** for the average gap to be within about 10%, a route needs roughly 200 measured gaps, assuming buses are as irregular as on a badly bunched route. Weekday numbers get there for 77% of routes after 2 weeks and 94% after 3 weeks. Weekend numbers take about three times as long, because a week has only two weekend days. The arrival-time model needs about 4 weeks: 3 to train on and 1 to test.
+- **Holidays:** the feeds run special timetables on 31 Dec and 1 Jan, so leave those days out of the normal weekday and weekend numbers.
+
+To set it up in Kiro Web, open **Schedule** in the left sidebar and create a scheduled task for this repository, with internet access that allows `api.data.gov.my` and PyPI. Use a CRON schedule of `cron(0 0-16,21-23 * * ? *)`, which runs every hour from 5 am to midnight Kuala Lumpur time (schedules are in UTC; buses run from about 5 am to 1 am). Use this prompt:
+
+```text
+Record live Kuala Lumpur bus positions for the KL Transit 3D project.
+
+This task only records data. Don't edit files, create branches, commit or open a pull request yourself: the script saves its recordings to the repository's `data` branch on its own.
+
+1. In the KL repository folder, run this command in the foreground (not in the background), with a 30-minute timeout:
+   python3 pipeline/scheduled_collect.py
+   Each call records for up to 25 minutes.
+2. If the last line of the output is MORE, run the same command again. Keep going until the last line is DONE. That usually takes three calls.
+3. If a call fails, run it once more. If it fails again, stop.
+4. Finish with one or two sentences: how many bus reports this run recorded, and any WARNING or ERROR lines the script printed.
+
+Don't ask questions or wait for replies; nobody is watching this run.
+```
 
 `web/public/data/reliability.json` in this repo comes from a 20-minute recording on 30 Dec 2026 (6:20 to 6:40 pm), so treat it as a demo of the method. The app labels it with the hours of data behind it.
 
@@ -83,9 +111,12 @@ Gaps are only counted while the collector was recording and the timetable had se
 .github/workflows/
   deploy.yml         build pull requests, publish main to GitHub Pages
 pipeline/
+  feeds.py           feed addresses and paths
   common.py          GTFS reading, geometry, polyline encoding, calendars
   build_static.py    GTFS static -> web/public/data/rail.json and bus.json
   collector.py       live feed -> SQLite
+  scheduled_collect.py  live feed -> pieces on the data branch, for hourly schedulers
+  load_chunks.py     pieces from the data branch -> SQLite
   reliability.py     SQLite -> web/public/data/reliability.json
   tests/
 web/

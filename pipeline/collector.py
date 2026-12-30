@@ -18,13 +18,14 @@ import re
 import signal
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import requests
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
-from common import BUS_FEEDS, DATA_DIR, REALTIME_URL
+from feeds import BUS_FEEDS, DATA_DIR, REALTIME_URL
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS polls (
@@ -113,28 +114,11 @@ def store(db: sqlite3.Connection, feed_key: str, msg, fetched_at: float) -> int:
     return len(rows)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--db", type=Path, default=DATA_DIR / "positions.sqlite")
-    ap.add_argument("--minutes", type=float, default=0, help="stop after this many minutes (0 = run forever)")
-    args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-
-    db = open_db(args.db)
+def collect(db: sqlite3.Connection, stop_at: float, keep_going: Callable[[], bool] = lambda: True) -> None:
+    """Poll both feeds every CYCLE_S seconds until stop_at (Unix time) or until keep_going() is false."""
     session = requests.Session()
     session.headers["User-Agent"] = "kl-transit-3d collector"
-    stop_at = time.time() + args.minutes * 60 if args.minutes else float("inf")
-    running = True
-
-    def handle_stop(*_):
-        nonlocal running
-        running = False
-
-    signal.signal(signal.SIGINT, handle_stop)
-    signal.signal(signal.SIGTERM, handle_stop)
-    log.info("writing to %s", args.db)
-
-    while running and time.time() < stop_at:
+    while keep_going() and time.time() < stop_at:
         cycle_start = time.time()
         for i, feed_key in enumerate(BUS_FEEDS):
             if i:
@@ -155,8 +139,29 @@ def main() -> None:
                 log.warning("%-6s failed: %s", feed_key, err)
                 if isinstance(err, RateLimited):
                     time.sleep(err.retry_after)
-        while running and time.time() - cycle_start < CYCLE_S and time.time() < stop_at:
+        while keep_going() and time.time() - cycle_start < CYCLE_S and time.time() < stop_at:
             time.sleep(0.5)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--db", type=Path, default=DATA_DIR / "positions.sqlite")
+    ap.add_argument("--minutes", type=float, default=0, help="stop after this many minutes (0 = run forever)")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+
+    db = open_db(args.db)
+    stop_at = time.time() + args.minutes * 60 if args.minutes else float("inf")
+    running = True
+
+    def handle_stop(*_):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, handle_stop)
+    signal.signal(signal.SIGTERM, handle_stop)
+    log.info("writing to %s", args.db)
+    collect(db, stop_at, lambda: running)
     db.close()
     log.info("stopped")
 

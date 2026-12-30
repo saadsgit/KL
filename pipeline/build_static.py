@@ -15,11 +15,6 @@ import json
 import sys
 
 from common import (
-    BUS_FEEDS,
-    KL_TZ,
-    RAIL_CATEGORY,
-    REALTIME_URL,
-    WEB_DATA_DIR,
     PathIndex,
     active_services,
     dedupe_consecutive,
@@ -32,6 +27,7 @@ from common import (
     representative_dates,
     simplify,
 )
+from feeds import BUS_FEEDS, KL_TZ, RAIL_CATEGORY, REALTIME_URL, WEB_DATA_DIR
 
 # Car layout used by the train simulation: (cars per train, metres per car).
 RAIL_CARS = {

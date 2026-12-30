@@ -21,7 +21,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from common import DATA_DIR, KL_TZ, WEB_DATA_DIR, PathIndex, day_type, decode_polyline
+from common import PathIndex, day_type, decode_polyline
+from feeds import DATA_DIR, KL_TZ, WEB_DATA_DIR
 
 SNAP_MAX_M = 80.0
 MAX_REPORT_GAP_S = 180  # don't interpolate a passing time across a longer GPS silence

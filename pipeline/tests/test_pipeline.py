@@ -8,7 +8,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from collector import SCHEMA
-from common import KL_TZ, M_PER_DEG_LAT, PathIndex, decode_polyline, encode_polyline, match_stops, nice_name
+from common import M_PER_DEG_LAT, PathIndex, decode_polyline, encode_polyline, match_stops, nice_name
+from feeds import KL_TZ
 from reliability import Route, Shape, compute, pass_time, summarize
 
 LAT = 3.14
