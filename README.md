@@ -60,7 +60,7 @@ python reliability.py              # write web/public/data/reliability.json from
 python -m pytest tests             # unit tests
 ```
 
-Run `collector.py` on an always-on machine (a spare laptop, a Raspberry Pi or a small VPS) for a few days before trusting the reliability numbers. It polls each feed every 30 s, logs every poll so recording gaps are never mistaken for bus gaps, and stores about 30-50 MB per day.
+Run `collector.py` on an always-on machine (a spare laptop, a Raspberry Pi, a small VPS, or the e2-micro VM in Google Cloud's free tier) for a few days before trusting the reliability numbers. It polls each feed every 30 s, logs every poll so recording gaps are never mistaken for bus gaps, and stores roughly 60-90 MB a day (about 124 bytes per bus report, at 0.5-0.75 million reports a day). GitHub Actions is not a good home for it: [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#actions) limit Actions to developing and testing a project, and rule out using it as part of a serverless application.
 
 `web/public/data/reliability.json` in this repo comes from a 20-minute recording on 30 Dec 2026 (6:20 to 6:40 pm), so treat it as a demo of the method. The app labels it with the hours of data behind it.
 

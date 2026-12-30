@@ -7,7 +7,7 @@
 Run it on an always-on machine for a few days; reliability.py needs that history. Each feed
 is polled once per 30 s cycle, which is how often data.gov.my refreshes it, and well inside
 its rate limit. Every poll is logged (including failures) so the report can tell a real gap
-between buses from a gap in our own recording. Expect roughly 30-50 MB of data per day.
+between buses from a gap in our own recording. Expect roughly 60-90 MB of data per day.
 """
 
 from __future__ import annotations
