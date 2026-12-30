@@ -1,1 +1,103 @@
-# KL
+# KL Transit 3D
+
+A live 3D map of Kuala Lumpur's public transport, in the spirit of [Mini Tokyo 3D](https://minitokyo3d.com).
+
+![KL Transit 3D at night](docs/night.jpg)
+
+![KLCC by day](docs/day.jpg)
+
+- **Buses are live.** Every Rapid KL and MRT feeder bus sits at its real GPS position from Prasarana's GTFS-Realtime feed on [data.gov.my](https://developer.data.gov.my/realtime-api/gtfs-realtime). The feed refreshes every 30 s; buses are drawn 60 s behind live so they can glide between reports along their route instead of jumping.
+- **Trains are estimated.** Prasarana publishes no live positions for the LRT, MRT and Monorail, so each train is placed where the timetable says it should be: how often trains run (`frequencies.txt`) plus the running time between stations (`stop_times.txt`), with smooth acceleration and braking. The Sunway BRT runs buses, so it shows live buses.
+- **3D city** from OpenStreetMap buildings. In Auto mode, the colours, sky and lighting follow the real sun over KL.
+- **Bunching alerts.** Buses on the same route and direction less than 300 m apart right now, listed and ringed in red.
+- **Reliability table.** For each route, the gap between buses the timetable promises vs the gap the live feed actually recorded, plus extra waiting time and how often buses bunched. It needs history, which `pipeline/collector.py` records.
+
+The arrival-time prediction model from the original plan is not built yet.
+
+## Why MapLibre + deck.gl
+
+Short version: it's the best-looking result for the least code, and it runs in any browser.
+
+| Option | Verdict |
+| --- | --- |
+| **MapLibre GL JS + deck.gl** (chosen) | MapLibre draws the map, 3D buildings, sky and labels from free vector tiles. deck.gl draws thousands of moving 3D vehicles on the GPU. Both are WebGL2 under the hood. Free, no API key, ships as a static website. Mini Tokyo 3D itself uses the same family: Mapbox GL JS (which MapLibre forked), three.js and deck.gl. |
+| three.js alone | Great 3D engine, but it has no map. You would build tile loading, map projection, labels and building extrusion yourself. |
+| Raw WebGL | Everything by hand. Weeks of work for what MapLibre gives you. |
+| Unity (WebGL export) | Large downloads, no built-in map tiles or geographic coordinates, awkward with live web data, and harder to share as a link. |
+
+## Run it
+
+You need Node.js 20.19+ (or 22.12+). The timetable data is already built into `web/public/data`, so Python (3.10+) is only needed for the data pipeline.
+
+```bash
+cd web
+npm install
+npm run dev        # http://localhost:5173
+```
+
+`npm run build` writes a static site to `web/dist` that any static host can serve (GitHub Pages, Netlify, Cloudflare Pages). There is no backend: the browser reads the live feed straight from data.gov.my, which allows cross-origin requests.
+
+Controls: drag to pan, scroll to zoom, right-drag or Ctrl + drag to tilt and rotate. Click a vehicle for details, then **Follow** to ride along. Click a line in the legend to focus on it.
+
+## Data pipeline (Python)
+
+```bash
+cd pipeline
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+python build_static.py --refresh   # re-download GTFS static, rebuild web/public/data/{rail,bus}.json
+python collector.py                # record live bus positions to data/positions.sqlite (Ctrl+C to stop)
+python reliability.py              # write web/public/data/reliability.json from what was recorded
+python -m pytest tests             # unit tests
+```
+
+Run `collector.py` on an always-on machine (a spare laptop, a Raspberry Pi or a small VPS) for a few days before trusting the reliability numbers. It polls each feed every 30 s, logs every poll so recording gaps are never mistaken for bus gaps, and stores about 30-50 MB per day.
+
+`web/public/data/reliability.json` in this repo comes from a 20-minute recording on 30 Dec 2026 (6:20 to 6:40 pm), so treat it as a demo of the method. The app labels it with the hours of data behind it.
+
+![Reliability tab](docs/reliability.jpg)
+
+### How reliability is measured
+
+For each direction of each route, the script picks three timing stops (about a quarter, half and three quarters of the way along). For every recorded bus it interpolates the moment the bus passed each stop, then looks at the gaps between consecutive buses:
+
+- **Promised**: the average scheduled gap from the GTFS timetable for that hour.
+- **Actual**: the average recorded gap.
+- **Extra wait**: excess wait time, the standard measure for frequent bus services. A rider arriving at a random moment waits on average Σgap² / (2·Σgap). Extra wait is that minus the same formula applied to the timetable.
+- **Bunched**: the share of gaps shorter than a quarter of the promised gap.
+
+Gaps are only counted while the collector was recording and the timetable had service. Buses that stop sending GPS look like missing buses, which is also what a rider using a tracking app experiences. Short recordings make routes look better than they are, because a gap longer than the recording itself can't be seen; a few days of data fixes that.
+
+## Project layout
+
+```
+pipeline/
+  common.py          GTFS reading, geometry, polyline encoding, calendars
+  build_static.py    GTFS static -> web/public/data/rail.json and bus.json
+  collector.py       live feed -> SQLite
+  reliability.py     SQLite -> web/public/data/reliability.json
+  tests/
+web/
+  src/main.ts        app wiring, animation loop, selection
+  src/rail.ts        train simulation from the timetable
+  src/buses.ts       live feed polling, snapping to routes, interpolation, bunching
+  src/gtfsrt.ts      small GTFS-Realtime decoder
+  src/vehicles.ts    deck.gl layers for trains and buses
+  src/style.ts       base map style
+  src/theme.ts       day, dusk and night palettes from the sun position
+  src/ui.ts          panels
+```
+
+## Known limitations
+
+- Train positions are timetable estimates, not live.
+- Public holidays use the normal weekday timetable.
+- Bus stop names come straight from the feed, so some abbreviations are cased oddly ("Edc Hotel").
+- `npm install` reports high-severity advisories in `image-size`, pulled in by deck.gl's mesh layers through a Node-only texture compression tool (`texture-compressor`). The browser app never loads that code. `npm audit` says moving to deck.gl 10 clears it; 10.0.0 came out on 25 Dec 2026 with breaking changes, so this project stays on the stable 9.4 line for now.
+
+## Credits
+
+- Transit data: [data.gov.my](https://data.gov.my) GTFS Static and GTFS Realtime (Prasarana), CC BY 4.0.
+- Map tiles: [OpenFreeMap](https://openfreemap.org), [OpenMapTiles](https://openmaptiles.org), map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+- Idea: [Mini Tokyo 3D](https://github.com/nagix/mini-tokyo-3d) by nagix.
