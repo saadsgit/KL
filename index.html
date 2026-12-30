@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>KL Transit 3D · live buses and trains in Kuala Lumpur</title>
+    <meta
+      name="description"
+      content="A live 3D map of Kuala Lumpur's public transport: Rapid KL and MRT feeder buses at their real GPS positions, LRT, MRT and Monorail trains from the timetable, plus bus bunching alerts and route reliability."
+    />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <script type="module" crossorigin src="./assets/index-Ca4VNt5C.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DFNYR1tT.css">
+  </head>
+  <body data-theme="dark">
+    <div id="map" aria-label="3D map of Kuala Lumpur public transport"></div>
+
+    <header class="panel brand">
+      <div class="brand-row">
+        <div class="logo" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="brand-text">
+          <h1>KL Transit 3D</h1>
+          <p class="sub"><span class="live-dot" id="live-dot"></span>Kuala Lumpur, live</p>
+        </div>
+        <div class="clock">
+          <span id="clock-time">--:--</span>
+          <span id="clock-date"></span>
+        </div>
+        <button type="button" class="brand-more" id="brand-more" aria-expanded="false" aria-controls="controls">
+          Layers
+        </button>
+      </div>
+      <ul class="stats">
+        <li>
+          <i class="dot dot-train"></i><b id="n-trains">–</b><span>trains</span><em>from timetable</em>
+        </li>
+        <li>
+          <i class="dot dot-kl"></i><b id="n-kl">–</b><span>Rapid KL buses</span><em id="age-kl">connecting…</em>
+        </li>
+        <li>
+          <i class="dot dot-feeder"></i><b id="n-feeder">–</b><span>MRT feeder buses</span
+          ><em id="age-feeder">connecting…</em>
+        </li>
+      </ul>
+      <div class="controls" id="controls">
+        <div class="chips" role="group" aria-label="Layers">
+          <label class="chip"><input type="checkbox" id="show-trains" checked />Trains</label>
+          <label class="chip"><input type="checkbox" id="show-kl" checked />Rapid KL</label>
+          <label class="chip"><input type="checkbox" id="show-feeder" checked />MRT feeder</label>
+          <label class="chip"><input type="checkbox" id="show-buildings" checked />Buildings</label>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="Lighting">
+          <button type="button" data-mode="auto" role="radio" title="Follow the real sun over KL">Auto</button>
+          <button type="button" data-mode="day" role="radio">Day</button>
+          <button type="button" data-mode="night" role="radio">Night</button>
+        </div>
+      </div>
+    </header>
+
+    <aside class="panel side" id="side">
+      <nav class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="bunching" aria-selected="true">
+          Bunching <span class="badge" id="n-bunches">0</span>
+        </button>
+        <button type="button" role="tab" data-tab="reliability" aria-selected="false">Reliability</button>
+        <button type="button" role="tab" data-tab="about" aria-selected="false">About</button>
+      </nav>
+
+      <section class="tab-body" data-tab="bunching">
+        <p class="hint">
+          Buses on the same route and direction running less than 300&nbsp;m apart right now. Bunched buses usually
+          mean a long wait for whoever is behind them.
+        </p>
+        <ol class="list" id="bunch-list"></ol>
+      </section>
+
+      <section class="tab-body hidden" data-tab="reliability">
+        <div id="reliability"></div>
+      </section>
+
+      <section class="tab-body hidden about" data-tab="about">
+        <h2>What you're looking at</h2>
+        <p>
+          <b>Buses</b> sit at their real GPS positions from Prasarana's GTFS-Realtime feed on
+          <a href="https://developer.data.gov.my/realtime-api/gtfs-realtime" target="_blank" rel="noopener">data.gov.my</a>,
+          which refreshes about every 30&nbsp;s. They are drawn one minute behind live so they can glide between reports
+          along their route.
+        </p>
+        <p>
+          <b>Trains</b> (LRT, MRT and Monorail) are estimates. Prasarana publishes no live train positions, only how often
+          trains run and the running time between stations, so each train here is where the timetable says it should
+          be. The Sunway BRT runs buses, so it shows live buses.
+        </p>
+        <p>
+          <b>Reliability</b> compares the gap between buses that the timetable promises with the gap the live feed
+          actually recorded, measured by the collector in this project.
+        </p>
+        <p>
+          <b>3D city</b> from OpenStreetMap via OpenFreeMap. In Auto mode, the lighting follows the real sun over Kuala
+          Lumpur.
+        </p>
+        <h2>Controls</h2>
+        <p>
+          Drag to pan, scroll to zoom, right-drag (or Ctrl + drag) to tilt and rotate. Click a train or bus for details,
+          then <b>Follow</b> to ride along.
+        </p>
+        <p class="muted">Inspired by Mini Tokyo 3D.</p>
+      </section>
+    </aside>
+
+    <section class="panel card hidden" id="card" aria-live="polite"></section>
+    <div class="panel legend" id="legend" aria-label="Rail lines"></div>
+    <div class="tooltip hidden" id="tooltip" role="tooltip"></div>
+    <button type="button" class="side-toggle" id="side-toggle" aria-controls="side">Insights</button>
+    <div class="loading" id="loading">Loading Kuala Lumpur…</div>
+
+  </body>
+</html>
