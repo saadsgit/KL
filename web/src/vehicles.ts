@@ -2,8 +2,8 @@
 // trails they leave behind (like a long-exposure photo), a ping when a train pulls into a
 // station, a beam over the selected vehicle and red tethers between bunched buses.
 
-import { AmbientLight, DirectionalLight, LightingEffect } from '@deck.gl/core';
-import { LineLayer, PathLayer, ScatterplotLayer } from '@deck.gl/layers';
+import { AmbientLight, DirectionalLight, LightingEffect, type Accessor, type DefaultProps } from '@deck.gl/core';
+import { LineLayer, PathLayer, ScatterplotLayer, type PathLayerProps } from '@deck.gl/layers';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import { CubeGeometry } from '@luma.gl/engine';
 import type { Bunch, BusState, BusTracker } from './buses';
@@ -18,6 +18,8 @@ export const BUS_COLORS: Record<FeedKey, RGB> = {
   feeder: [192, 132, 252],
 };
 const BUNCH_COLOR: RGB = [255, 77, 94];
+/** Trails run just above the track or road surface, below the vehicles. */
+const TRAIL_Z = 0.8;
 const PING_S = 2.6;
 const DEG = Math.PI / 180;
 
@@ -84,18 +86,57 @@ function mix(a: RGB, b: RGB, t: number): RGB {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
+/** Trails are a lighter tint of the vehicle colour, so they read as light, not as more vehicle. */
+function trailColor(c: RGB, night: boolean): RGB {
+  return mixWhite(c, night ? 0.45 : 0.15);
+}
+
 /** Seconds of travel a trail covers. Longer when zoomed out, so trails stay visible on screen. */
 function trailSeconds(zoom: number): number {
   return Math.min(160, Math.max(14, 28 * 2 ** ((15 - zoom) * 0.8)));
 }
 
+type FadeProps = { getFade: Accessor<unknown, number> };
+
 /**
- * Growable buffers for a PathLayer in binary mode. Each vertex has its own colour, which lets a
- * trail fade from transparent at the tail to bright at the vehicle.
+ * A PathLayer whose opacity fades smoothly along each path. A plain PathLayer colours each
+ * segment in one flat colour, so a fading trail shows visible steps. Here every vertex carries a
+ * fade value (0 = invisible, 1 = full colour) that the shader blends pixel by pixel along each
+ * segment, the same way deck.gl's TripsLayer fades by timestamp.
  */
+class FadePathLayer<ExtraProps extends {} = {}> extends PathLayer<unknown, Required<FadeProps> & ExtraProps> {
+  static layerName = 'FadePathLayer';
+  static defaultProps: DefaultProps<FadeProps & PathLayerProps> = { getFade: { type: 'accessor', value: 1 } };
+
+  getShaders() {
+    const shaders = super.getShaders();
+    shaders.inject = {
+      'vs:#decl': 'in float instanceFade;\nin float instanceNextFade;\nout float vFade;\n',
+      'vs:#main-end':
+        'vFade = mix(instanceFade, instanceNextFade, clamp(vPathPosition.y / max(vPathLength, 1e-6), 0.0, 1.0));\n',
+      'fs:#decl': 'in float vFade;\n',
+      'fs:DECKGL_FILTER_COLOR': 'color.a *= vFade;\n',
+    };
+    return shaders;
+  }
+
+  initializeState() {
+    super.initializeState();
+    this.getAttributeManager()!.addInstanced({
+      fades: {
+        size: 1,
+        accessor: 'getFade',
+        shaderAttributes: { instanceFade: { vertexOffset: 0 }, instanceNextFade: { vertexOffset: 1 } },
+      },
+    });
+  }
+}
+
+/** Growable buffers for a FadePathLayer in binary mode: a position, colour and fade per vertex. */
 class PathBuffer {
   private positions = new Float64Array(8192 * 3);
   private colors = new Uint8Array(8192 * 4);
+  private fades = new Float32Array(8192);
   private starts: number[] = [0];
   private n = 0;
 
@@ -104,14 +145,17 @@ class PathBuffer {
     this.starts = [0];
   }
 
-  push(lng: number, lat: number, z: number, c: RGB, a: number): void {
-    if (this.n * 3 + 3 > this.positions.length) {
+  push(lng: number, lat: number, z: number, c: RGB, a: number, fade: number): void {
+    if (this.n + 1 > this.fades.length) {
       const pos = new Float64Array(this.positions.length * 2);
       pos.set(this.positions);
       this.positions = pos;
       const col = new Uint8Array(this.colors.length * 2);
       col.set(this.colors);
       this.colors = col;
+      const fades = new Float32Array(this.fades.length * 2);
+      fades.set(this.fades);
+      this.fades = fades;
     }
     const i = this.n++;
     this.positions[i * 3] = lng;
@@ -121,6 +165,7 @@ class PathBuffer {
     this.colors[i * 4 + 1] = c[1];
     this.colors[i * 4 + 2] = c[2];
     this.colors[i * 4 + 3] = a;
+    this.fades[i] = fade;
   }
 
   /** Close the current path; paths with fewer than two vertices are dropped. */
@@ -141,6 +186,7 @@ class PathBuffer {
       attributes: {
         getPath: { value: this.positions.subarray(0, this.n * 3), size: 3 },
         getColor: { value: this.colors.subarray(0, this.n * 4), size: 4, normalized: true },
+        getFade: { value: this.fades.subarray(0, this.n), size: 1 },
       },
     };
   }
@@ -168,12 +214,12 @@ export class VehicleScene {
     this.beam.reset();
 
     // Train car size grows to a minimum on-screen size when zoomed out, as Mini Tokyo 3D does.
-    const carWidth = Math.max(3.1, 3.8 * mpp);
-    const carHeight = Math.max(3.8, 3.2 * mpp);
+    const carWidth = Math.max(3.2, 5.2 * mpp);
+    const carHeight = Math.max(3.8, 4.4 * mpp);
     // Each direction runs just left of the line (like traffic in Malaysia), so trains pass side by side.
-    const side = Math.max(2.1, 2.6 * mpp);
+    const side = Math.max(2.2, 3.5 * mpp);
     const trailT = trailSeconds(input.zoom);
-    const trailAlpha = night ? 235 : 170;
+    const trailAlpha = night ? 230 : 190;
     const step = Math.max(6, 14 * mpp);
 
     let selectedPos: LngLat | null = null;
@@ -186,10 +232,11 @@ export class VehicleScene {
       const path = pattern.path;
       const selected = input.selected?.kind === 'train' && input.selected.id === t.id;
       const faded = input.focusLine !== null && line.id !== input.focusLine && !selected;
-      // Cars are a lighter tint of the line colour so they stand out from the line under them.
-      const lit = mixWhite(line.color, night ? 0.3 : 0.24);
+      // At night cars are a lighter tint of the line colour so they glow against the dark city;
+      // by day the full colour stands out best against the white buildings.
+      const lit = night ? mixWhite(line.color, 0.3) : mix(line.color, [0, 0, 0], 0.06);
       const color = selected ? mixWhite(line.color, 0.7) : faded ? mix(lit, backdrop, 0.78) : lit;
-      const carLen = Math.max(line.carLength, 6 * mpp);
+      const carLen = Math.max(line.carLength, 8.5 * mpp);
       const pitch = carLen * 1.07;
       const half = (line.cars - 1) / 2;
       for (let j = 0; j < line.cars; j++) {
@@ -216,19 +263,21 @@ export class VehicleScene {
       }
 
       if (input.trails && !faded) {
-        const d0 = locate(pattern, Math.max(0, t.tau - trailT)).d;
-        const span = t.d - d0;
+        // A thin streak of light along the track, from where the back of the train was a
+        // moment ago up to where it is now. It is thinner and lower than the cars so it never
+        // reads as more carriages.
+        const rear = half * pitch + carLen / 2;
+        const head = t.d - rear;
+        const tail = locate(pattern, Math.max(0, t.tau - trailT)).d - rear;
+        const span = head - Math.max(0, tail);
         if (span > 4) {
-          // Streaks run from the line colour at the tail to almost white at the train, so they
-          // read as light on top of the coloured line rather than as more line.
-          const tail = night ? mixWhite(line.color, 0.2) : line.color;
-          const head = night ? mixWhite(line.color, 0.75) : mixWhite(line.color, 0.35);
-          const n = Math.min(28, Math.max(4, Math.ceil(span / step)));
+          const from = head - span;
+          const n = Math.min(32, Math.max(6, Math.ceil(span / step)));
           for (let k = 0; k <= n; k++) {
             const f = k / n;
-            const x = d0 + span * f;
+            const x = from + span * f;
             const q = sideOffset(path.pointAt(x), path.bearingAt(x, 10), side);
-            this.trails.push(q[0], q[1], carHeight * 0.6, mix(tail, head, f * f), trailAlpha * f ** 1.5);
+            this.trails.push(q[0], q[1], TRAIL_Z, trailColor(line.color, night), trailAlpha, f ** 1.6);
           }
           this.trails.end();
         }
@@ -251,9 +300,9 @@ export class VehicleScene {
       }
     }
 
-    const busWidth = Math.max(2.6, 3.4 * mpp);
-    const busHeight = Math.max(3.2, 3 * mpp);
-    const busLen = Math.max(12, 6.5 * mpp);
+    const busWidth = Math.max(2.8, 4.8 * mpp);
+    const busHeight = Math.max(3.4, 4.2 * mpp);
+    const busLen = Math.max(12, 9 * mpp);
     for (const s of buses) {
       const selected = input.selected?.kind === 'bus' && input.selected.key === s.bus.key;
       const faded = input.focusLine !== null && !selected && s.bus.route?.key !== input.focusRoute;
@@ -276,7 +325,7 @@ export class VehicleScene {
         selectedColor = busColor;
         selectedHeight = busHeight;
       }
-      if (input.trails && !s.stale && !faded) this.busTrail(input, s, trailT * 1.6, busHeight * 0.6, busColor, night, trailAlpha, step);
+      if (input.trails && !s.stale && !faded) this.busTrail(input, s, trailT * 1.6, busLen / 2, busColor, night, trailAlpha, step);
       if (s.bus.bunched && !faded) {
         const pulse = 0.5 + 0.5 * Math.sin(nowMs / 260);
         rings.push({ position: s.pos, color: [...BUNCH_COLOR, Math.round(140 + 100 * pulse)], radius: 11 + 4 * pulse, width: 2.2 });
@@ -300,10 +349,10 @@ export class VehicleScene {
     if (selectedPos) {
       const top = Math.min(1400, Math.max(90, 150 * mpp));
       const c = night ? mixWhite(selectedColor, 0.35) : selectedColor;
-      const n = 14;
+      const n = 10;
       for (let k = 0; k <= n; k++) {
         const f = k / n;
-        this.beam.push(selectedPos[0], selectedPos[1], selectedHeight + top * f, c, Math.round(240 * (1 - f) ** 1.6));
+        this.beam.push(selectedPos[0], selectedPos[1], selectedHeight + top * f, c, 240, (1 - f) ** 1.6);
       }
       this.beam.end();
       const pulse = 0.5 + 0.5 * Math.sin(nowMs / 320);
@@ -313,29 +362,38 @@ export class VehicleScene {
     return { layers: this.layers(instances, xray, rings, tethers, input), selectedPos, selectedHeading };
   }
 
-  private busTrail(input: SceneInput, s: BusState, T: number, z: number, color: RGB, night: boolean, alpha: number, step: number) {
+  private busTrail(input: SceneInput, s: BusState, T: number, rear: number, color: RGB, night: boolean, alpha: number, step: number) {
     const before = input.tracker.stateAt(s.bus, input.busTime - T, input.nowMs / 1000);
-    const tail = night ? mixWhite(color, 0.15) : color;
-    const head = night ? mixWhite(color, 0.7) : mixWhite(color, 0.3);
+    const c = trailColor(color, night);
     const shape = s.bus.shape;
     if (shape && s.along != null && before.along != null) {
-      const span = s.along - before.along;
+      const head = s.along - rear;
+      const from = Math.max(0, before.along - rear);
+      const span = head - from;
       if (span < 4 || span > 4000) return;
-      const n = Math.min(24, Math.max(3, Math.ceil(span / step)));
+      const n = Math.min(28, Math.max(5, Math.ceil(span / step)));
       for (let k = 0; k <= n; k++) {
         const f = k / n;
-        const q = shape.path.pointAt(before.along + span * f);
-        this.trails.push(q[0], q[1], z, mix(tail, head, f * f), alpha * 0.9 * f ** 1.5);
+        const q = shape.path.pointAt(from + span * f);
+        this.trails.push(q[0], q[1], TRAIL_Z, c, alpha, f ** 1.6);
       }
     } else {
       const d = distanceM(before.pos, s.pos);
-      if (d < 4 || d > 1500) return;
-      const n = 6;
+      if (d < rear + 4 || d > 1500) return;
+      // Stop the streak at the back of the bus.
+      const end = (d - rear) / d;
+      const n = 8;
       for (let k = 0; k <= n; k++) {
         const f = k / n;
-        const lng = before.pos[0] + (s.pos[0] - before.pos[0]) * f;
-        const lat = before.pos[1] + (s.pos[1] - before.pos[1]) * f;
-        this.trails.push(lng, lat, z, mix(tail, head, f * f), alpha * 0.9 * f ** 1.5);
+        const g = f * end;
+        this.trails.push(
+          before.pos[0] + (s.pos[0] - before.pos[0]) * g,
+          before.pos[1] + (s.pos[1] - before.pos[1]) * g,
+          TRAIL_Z,
+          c,
+          alpha,
+          f ** 1.6,
+        );
       }
     }
     this.trails.end();
@@ -356,16 +414,17 @@ export class VehicleScene {
       : { depthWriteEnabled: false };
     const thin = input.zoom < 12.5;
     return [
-      new PathLayer<unknown, BeforeId>({
+      new FadePathLayer<BeforeId>({
         id: 'trails',
         beforeId: VEHICLES_BEFORE_LAYER,
         data: this.trails.data() as never,
         _pathType: 'open',
-        getWidth: thin ? 2.2 : 3.4,
+        getWidth: thin ? 1.8 : 2.6,
         widthUnits: 'pixels',
         billboard: true,
+        // Round joints overlap their neighbours and show up as beads on a see-through line.
+        jointRounded: false,
         capRounded: true,
-        jointRounded: true,
         parameters: glow as never,
         visible: this.trails.pathCount > 0,
       }),
@@ -422,7 +481,7 @@ export class VehicleScene {
         parameters: { depthCompare: 'always', depthWriteEnabled: false },
       }),
       // The beam is drawn twice: a soft wide halo and a bright core.
-      new PathLayer<unknown, BeforeId>({
+      new FadePathLayer<BeforeId>({
         id: 'beam-halo',
         beforeId: VEHICLES_BEFORE_LAYER,
         data: this.beam.data() as never,
@@ -435,7 +494,7 @@ export class VehicleScene {
         parameters: glow as never,
         visible: this.beam.pathCount > 0,
       }),
-      new PathLayer<unknown, BeforeId>({
+      new FadePathLayer<BeforeId>({
         id: 'beam',
         beforeId: VEHICLES_BEFORE_LAYER,
         data: this.beam.data() as never,
