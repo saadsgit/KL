@@ -7,6 +7,7 @@ import { LineLayer, PathLayer, ScatterplotLayer, type PathLayerProps } from '@de
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import { CubeGeometry } from '@luma.gl/engine';
 import type { Bunch, BusState, BusTracker } from './buses';
+import { lighten } from './color';
 import { distanceM, offsetM, type LngLat } from './geo';
 import { locate, type Train } from './rail';
 import { VEHICLES_BEFORE_LAYER } from './style';
@@ -87,9 +88,12 @@ function mix(a: RGB, b: RGB, t: number): RGB {
 }
 
 /**
- * The vehicle colour at night: the same hue and saturation as the line, just a little lighter,
- * so a car stays recognisably Kelana Jaya red or Sri Petaling maroon against the dark city.
+ * How much lighter than its track a train is at night, in OKLab lightness. The same step on every
+ * line, so Putrajaya yellow and Shah Alam magenta lift as visibly as Kajang green.
  */
+const NIGHT_LIFT = 0.14;
+
+/** The bus colour at night: the same hue, a little lighter (HSL lightness +0.1, up to 0.6). */
 function nightTone([r, g, b]: RGB): RGB {
   const R = r / 255;
   const G = g / 255;
@@ -260,7 +264,7 @@ export class VehicleScene {
       const faded = input.focusLine !== null && line.id !== input.focusLine && !selected;
       // Cars are the line colour, a touch lighter at night and a touch deeper by day, so you can
       // tell which line a train is on.
-      const lit = night ? nightTone(line.color) : mix(line.color, [0, 0, 0], 0.06);
+      const lit = night ? lighten(line.color, NIGHT_LIFT, 0.95, 1.25) : mix(line.color, [0, 0, 0], 0.06);
       const color = selected ? mixWhite(line.color, night ? 0.75 : 0.7) : faded ? mix(lit, backdrop, 0.78) : lit;
       const carLen = Math.max(line.carLength, 8.5 * mpp);
       const pitch = carLen * 1.07;
