@@ -33,6 +33,10 @@ export interface RailPattern {
 export interface RailLine {
   id: string;
   code: string;
+  /** Code printed on station signs, e.g. "KJ" for Kelana Jaya Line stations KJ1-KJ37. */
+  badge: string;
+  /** Text colour that reads on the line colour. */
+  ink: string;
   name: string;
   category: string;
   color: RGB;
@@ -62,6 +66,19 @@ export interface Train {
   dwelling: boolean;
 }
 
+// Station codes on signs. GTFS calls the Sunway BRT stations BRT1-BRT7; signs say SB1-SB7.
+const BADGE_OVERRIDES: Record<string, string> = { BRT: 'SB' };
+
+/** Black or white, whichever has more contrast on the given colour (WCAG relative luminance). */
+export function inkFor([r, g, b]: RGB): string {
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) ? '#0b0f17' : '#ffffff';
+}
+
 export function hexToRgb(hex: string): RGB {
   const h = hex.replace('#', '');
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
@@ -70,12 +87,16 @@ export function hexToRgb(hex: string): RGB {
 export function buildRail(json: RailJson): { lines: RailLine[]; stations: Map<string, StationJson> } {
   const stations = new Map(json.stations.map((s) => [s.id, s]));
   const lines = json.lines.map((l) => {
+    const prefix = /^[A-Za-z]+/.exec(l.patterns[0]?.stops[0]?.[0] ?? '')?.[0]?.toUpperCase() ?? l.code;
+    const color = hexToRgb(l.color);
     const line: RailLine = {
       id: l.id,
       code: l.code,
+      badge: BADGE_OVERRIDES[prefix] ?? prefix,
+      ink: inkFor(color),
       name: l.name,
       category: l.category,
-      color: hexToRgb(l.color),
+      color,
       hex: l.color,
       cars: l.cars,
       carLength: l.carLength,
@@ -105,7 +126,7 @@ export function buildRail(json: RailJson): { lines: RailLine[]; stations: Map<st
 const ease = (x: number) => x * x * (3 - 2 * x);
 const easeSlope = (x: number) => 6 * x * (1 - x);
 
-function locate(p: RailPattern, tau: number): Pick<Train, 'd' | 'speed' | 'stopIdx' | 'dwelling'> {
+export function locate(p: RailPattern, tau: number): Pick<Train, 'd' | 'speed' | 'stopIdx' | 'dwelling'> {
   const s = p.stops;
   let lo = 0;
   let hi = s.length - 1;
@@ -159,4 +180,45 @@ export function nextStop(train: Train): { stop: RailStop; inSec: number } {
   if (train.dwelling) return { stop: s[train.stopIdx], inSec: 0 };
   const next = s[Math.min(train.stopIdx + 1, s.length - 1)];
   return { stop: next, inSec: Math.max(0, next.arr - train.tau) };
+}
+
+export interface UpcomingStop {
+  stop: RailStop;
+  /** Seconds until arrival; 0 while the train is at this station. */
+  inSec: number;
+}
+
+/** The station the train last left (or is at) and the next few it will stop at. */
+export function stopsAhead(train: Train, count: number): { prev: RailStop; ahead: UpcomingStop[]; progress: number } {
+  const s = train.pattern.stops;
+  const prev = s[train.stopIdx];
+  const ahead: UpcomingStop[] = [];
+  const first = train.dwelling ? train.stopIdx : train.stopIdx + 1;
+  for (let i = first; i < s.length && ahead.length < count; i++) {
+    ahead.push({ stop: s[i], inSec: Math.max(0, s[i].arr - train.tau) });
+  }
+  const next = s[Math.min(train.stopIdx + 1, s.length - 1)];
+  const span = next.d - prev.d;
+  const progress = train.dwelling || span <= 0 ? 0 : Math.min(1, Math.max(0, (train.d - prev.d) / span));
+  return { prev, ahead, progress };
+}
+
+/** Minutes between trains on this line right now (the more frequent direction), or 0 if none run. */
+export function headwayNow(line: RailLine, clock: KlClock): number {
+  let best = 0;
+  for (const p of line.patterns) {
+    for (const back of [0, 1]) {
+      const windows = p.service[railServiceKey((clock.weekday + 7 - back) % 7)] ?? [];
+      const t = clock.secOfDay + back * 86400;
+      for (const [start, end, headway] of windows) {
+        if (t >= start && t < end && headway > 0 && (!best || headway / 60 < best)) best = headway / 60;
+      }
+    }
+  }
+  return best;
+}
+
+/** Arrival time at the terminus, seconds after midnight of the train's service day. */
+export function terminusArrival(train: Train): number {
+  return train.dep + train.pattern.total;
 }

@@ -327,6 +327,23 @@ export class BusTracker {
     return bus.shape.stops.find((s) => s.d > along + 15) ?? null;
   }
 
+  /** The stop the bus last passed and the next few ahead, measured from where it is drawn. */
+  stopsAhead(
+    bus: Bus,
+    along: number | null,
+    count: number,
+  ): { prev: BusStop | null; ahead: { stop: BusStop; inM: number }[]; progress: number } | null {
+    if (!bus.shape || along == null) return null;
+    const stops = bus.shape.stops;
+    const i = stops.findIndex((s) => s.d > along + 15);
+    if (i < 0) return null;
+    const prev = i > 0 ? stops[i - 1] : null;
+    const ahead = stops.slice(i, i + count).map((stop) => ({ stop, inM: Math.max(0, stop.d - along) }));
+    const from = prev ? prev.d : 0;
+    const span = stops[i].d - from;
+    return { prev, ahead, progress: span > 0 ? Math.min(1, Math.max(0, (along - from) / span)) : 0 };
+  }
+
   scheduledHeadwayMin(shape: BusShape, nowMs: number): number {
     const c = klClock(nowMs);
     return shape.hw[dayType(c.weekday)][Math.floor(c.secOfDay / 3600) % 24] ?? 0;

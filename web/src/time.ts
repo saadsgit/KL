@@ -43,6 +43,17 @@ export function formatKlDate(nowMs: number): string {
   return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
 }
 
+/** Seconds after midnight (may exceed 24 h for trips past midnight) as "HH:MM". */
+export function formatSecOfDay(sec: number): string {
+  const s = ((Math.round(sec) % 86400) + 86400) % 86400;
+  return `${two(Math.floor(s / 3600))}:${two(Math.floor((s % 3600) / 60))}`;
+}
+
+export function formatDistance(m: number): string {
+  if (m < 950) return `${Math.max(10, Math.round(m / 10) * 10)} m`;
+  return `${(m / 1000).toFixed(m < 9500 ? 1 : 0)} km`;
+}
+
 export function formatAgo(seconds: number): string {
   if (!Number.isFinite(seconds)) return '';
   const s = Math.max(0, Math.round(seconds));
