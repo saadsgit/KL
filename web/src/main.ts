@@ -14,20 +14,38 @@ import {
   NavigationControl,
   setWorkerUrl,
   type GeoJSONSource,
+  type PaddingOptions,
 } from 'maplibre-gl';
 // MapLibre 6 finds its worker relative to its own module URL, which a bundler rewrites,
 // so point it at the copy Vite emits.
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 
-import { BUNCH_M, BusNetwork, BusTracker, DISPLAY_DELAY_S, type Bunch, type BusRoute, type BusShape, type BusState } from './buses';
+import { BusNetwork, BusTracker, DISPLAY_DELAY_S, type BusShape, type BusState } from './buses';
+import { Controls, loadMode, loadPrefs, type Prefs } from './controls';
+import { badge, fmtMin, h, routeBadge, signedMin } from './dom';
 import type { LngLat } from './geo';
-import { activeTrains, buildRail, headwayNow, stopsAhead, terminusArrival, type RailLine, type Train } from './rail';
+import { HALF_SHEET_VIEWS, Panel, type BusSummary, type LineDetail, type LineRow, type PanelHost, type View } from './panel';
+import {
+  activeTrains,
+  arrivalsAt,
+  buildRail,
+  buildStations,
+  headwayNow,
+  serviceHours,
+  stopsAhead,
+  terminusArrival,
+  upcomingAt,
+  type RailLine,
+  type RailPattern,
+  type Station,
+  type Train,
+} from './rail';
+import { SearchIndex } from './search';
 import { applyTheme, buildStyle, setBuildingsVisible } from './style';
 import { themeAt, type LightMode, type Theme } from './theme';
-import { formatAgo, formatDistance, formatMinutes, formatSecOfDay, klClock } from './time';
+import { formatAgo, formatDistance, formatKlDate, formatMinutes, formatSecOfDay, klClock } from './time';
 import { Tour, type TourTarget } from './tour';
-import type { BusJson, FeedKey, RailJson, ReliabilityJson, ReliabilityRoute } from './types';
-import { badge, DEFAULT_PREFS, routeBadge, Ui, type BusSummary, type CardBody, type LineRow, type Prefs } from './ui';
+import type { BusJson, FeedKey, RailJson, ReliabilityJson } from './types';
 import { BUS_COLORS, lightingFor, metersPerPixel, VehicleScene, type Selected, type VehicleInstance } from './vehicles';
 
 setWorkerUrl(maplibreWorkerUrl);
@@ -35,15 +53,13 @@ setWorkerUrl(maplibreWorkerUrl);
 const START = { center: [101.6965, 3.1445] as LngLat, zoom: 13.7, pitch: 62, bearing: -28 };
 // First visits fly in from high above the Klang Valley.
 const INTRO = { center: [101.655, 3.1] as LngLat, zoom: 11.2, pitch: 15, bearing: -100 };
-// The tour keeps to central Kuala Lumpur, where the skyline is.
+// The city tour keeps to central Kuala Lumpur, where the skyline is.
 const CENTRAL: [LngLat, LngLat] = [
   [101.62, 3.07],
   [101.76, 3.2],
 ];
-const MODE_KEY = 'kl3d.lightMode';
-const PREFS_KEY = 'kl3d.prefs';
-
-type Selection = { kind: 'train'; id: string } | { kind: 'bus'; key: string } | { kind: 'route'; key: string } | null;
+const FEEDS: FeedKey[] = ['kl', 'feeder'];
+const NO_PADDING: PaddingOptions = { top: 0, bottom: 0, left: 0, right: 0 };
 
 async function loadJson<T>(name: string): Promise<T> {
   const res = await fetch(`${import.meta.env.BASE_URL}data/${name}`, { cache: 'no-cache' });
@@ -52,16 +68,13 @@ async function loadJson<T>(name: string): Promise<T> {
 }
 
 const cssRgb = (c: readonly number[]) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
-const fmtMin = (m: number) => (m < 10 ? m.toFixed(1).replace(/\.0$/, '') : String(Math.round(m)));
 const inside = (p: LngLat) => p[0] > CENTRAL[0][0] && p[0] < CENTRAL[1][0] && p[1] > CENTRAL[0][1] && p[1] < CENTRAL[1][1];
-
-function loadPrefs(): Prefs {
-  try {
-    return { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<Prefs>) };
-  } catch {
-    return { ...DEFAULT_PREFS };
-  }
-}
+const phone = () => matchMedia('(max-width: 760px)').matches;
+const isVehicle = (v: View) => v.kind === 'train' || v.kind === 'bus';
+const sameView = (a: View, b: View) => JSON.stringify(a) === JSON.stringify(b);
+const eta = (sec: number | undefined) => (sec === undefined ? '–' : formatMinutes(sec));
+// Station codes run from the end a line is usually listed from: KJ1 Gombak, AG1 Sentul Timur.
+const stopNumber = (id: string) => parseInt(id.replace(/^\D+/, ''), 10) || 0;
 
 function railGeoJson(lines: RailLine[]): FeatureCollection {
   return {
@@ -75,70 +88,88 @@ function railGeoJson(lines: RailLine[]): FeatureCollection {
   };
 }
 
-function stationsGeoJson(rail: ReturnType<typeof buildRail>): FeatureCollection {
-  const colorOf = new Map(rail.lines.map((l) => [l.id, l.hex]));
-  // Merge interchange platforms that share a name and sit within ~150 m of each other.
-  const merged: { name: string; lon: number; lat: number; lines: Set<string> }[] = [];
-  for (const s of rail.stations.values()) {
-    const m = merged.find((x) => x.name === s.name && Math.abs(x.lon - s.lon) < 0.0015 && Math.abs(x.lat - s.lat) < 0.0015);
-    if (m) s.lines.forEach((l) => m.lines.add(l));
-    else merged.push({ name: s.name, lon: s.lon, lat: s.lat, lines: new Set(s.lines) });
-  }
+function stationsGeoJson(stations: Station[]): FeatureCollection {
   return {
     type: 'FeatureCollection',
-    features: merged.map((s) => ({
+    features: stations.map((s, i) => ({
       type: 'Feature',
-      properties: { name: s.name, color: colorOf.get([...s.lines][0]) ?? '#94a3b8', interchange: s.lines.size > 1 },
-      geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+      id: i,
+      properties: { key: s.key, name: s.name, color: s.lines[0]?.hex ?? '#94a3b8', interchange: s.lines.length > 1 },
+      geometry: { type: 'Point', coordinates: [s.lng, s.lat] },
     })),
   };
+}
+
+/** The stations of a line in the order they're listed, and where each station sits in that list. */
+interface LineLayout {
+  down: RailPattern;
+  up: RailPattern | null;
+  index: Map<string, number>;
+  upIndex: Map<string, number>;
+}
+
+interface Tip {
+  x: number;
+  y: number;
+  lead: Node;
+  title: string;
+  detail: string;
 }
 
 async function main(): Promise<void> {
   const [railJson, busJson] = await Promise.all([loadJson<RailJson>('rail.json'), loadJson<BusJson>('bus.json')]);
   const rail = buildRail(railJson);
+  const stations = buildStations(rail.lines, rail.stations);
+  const stationByKey = new Map(stations.map((s) => [s.key, s]));
+  const stationOfStop = new Map<string, Station>();
+  for (const s of stations) for (const id of s.ids) stationOfStop.set(id, s);
+  const layouts = new Map<string, LineLayout>();
+  for (const line of rail.lines) {
+    const [down, up = null] = [...line.patterns].sort((a, b) => stopNumber(a.stops[0].id) - stopNumber(b.stops[0].id));
+    layouts.set(line.id, {
+      down,
+      up,
+      index: new Map(down.stops.map((s, i) => [s.id, i])),
+      upIndex: new Map((up?.stops ?? []).map((s, i) => [s.id, i])),
+    });
+  }
   const net = new BusNetwork(busJson);
   const tracker = new BusTracker(net);
   const scene = new VehicleScene();
+  const search = new SearchIndex(rail.lines, stations, net.routes.values());
 
-  const saved = localStorage.getItem(MODE_KEY);
-  let mode: LightMode = saved === 'day' || saved === 'night' ? saved : 'auto';
-  let prefs = loadPrefs();
+  let mode: LightMode = loadMode();
+  let prefs: Prefs = loadPrefs();
   let theme: Theme = themeAt(mode, Date.now());
   let themeAtMs = Date.now();
-  let selection: Selection = null;
+  let reliability: ReliabilityJson | null | undefined = undefined;
+  let view: View = { kind: 'home' };
+  let previewLine: string | null = null;
   let following = false;
   let followEaseUntil = 0;
-  let focusLine: string | null = null;
   let trains: Train[] = [];
   let busStates: BusState[] = [];
-  let routeRel: ReliabilityRoute | null = null;
+  let feedCounts: Record<FeedKey, number> = { kl: 0, feeder: 0 };
+  let mapReady = false;
+  let tourSelecting = false;
+  let tourStoppedAt = 0;
 
-  const ui = new Ui(
+  const controls = new Controls(
     {
       onPrefs: (p) => {
         prefs = p;
-        localStorage.setItem(PREFS_KEY, JSON.stringify(p));
         setBuildingsVisible(map, p.buildings);
       },
       onMode: (m) => {
         mode = m;
-        localStorage.setItem(MODE_KEY, m);
         refreshTheme();
-      },
-      onLine: (id) => focusOnLine(id),
-      onBunch: (b) => showBunch(b),
-      onReliabilityRow: (r) => {
-        tour.stop();
-        select({ kind: 'route', key: r.key }, r);
       },
       onTour: () => tour.toggle(),
     },
     mode,
     prefs,
   );
-  ui.setTheme(theme.palette.daylight > 0.55, theme.palette);
-  ui.setLines(rail.lines);
+  controls.setTheme(theme.palette.daylight > 0.55, theme.palette);
 
   const hasView = /(^#|&)view=/.test(location.hash);
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -161,6 +192,33 @@ async function main(): Promise<void> {
   );
   map.addControl(new NavigationControl({ visualizePitch: true }), 'bottom-right');
 
+  // ---------- hover tooltips ----------
+
+  let tipVehicle: Tip | null = null;
+  let tipStation: Tip | null = null;
+  const renderTip = () => {
+    const t = tipVehicle ?? tipStation;
+    map.getCanvas().style.cursor = t ? 'pointer' : '';
+    if (t) controls.showTooltip(t.x, t.y, t.lead, t.title, t.detail);
+    else controls.hideTooltip();
+  };
+
+  function vehicleTip(o: VehicleInstance, x: number, y: number): Tip | null {
+    if (o.kind === 'train') {
+      const t = trains.find((v) => v.id === o.id);
+      return t ? { x, y, lead: badge(t.line.badge, t.line.hex, t.line.ink), title: t.line.name, detail: `to ${t.pattern.to}` } : null;
+    }
+    const bus = tracker.buses.get(o.id);
+    if (!bus) return null;
+    return {
+      x,
+      y,
+      lead: routeBadge(bus.route?.short ?? (bus.routeId || '?'), bus.feed),
+      title: bus.route?.long || net.feeds[bus.feed].name,
+      detail: bus.plate,
+    };
+  }
+
   const overlay = new MapLibreOverlay({
     interleaved: true,
     layers: [],
@@ -168,26 +226,68 @@ async function main(): Promise<void> {
     pickingRadius: 8,
     onHover: (info: PickingInfo) => {
       const o = info.picked ? (info.object as VehicleInstance | undefined) : undefined;
-      map.getCanvas().style.cursor = o ? 'pointer' : '';
-      if (!o) return ui.hideTooltip();
-      if (o.kind === 'train') {
-        const t = trains.find((x) => x.id === o.id);
-        if (t) ui.showTooltip(info.x, info.y, badge(t.line.badge, t.line.hex, t.line.ink), t.line.name, `to ${t.pattern.to}`);
-      } else {
-        const bus = tracker.buses.get(o.id);
-        if (bus) ui.showTooltip(info.x, info.y, routeBadge(bus.route?.short ?? (bus.routeId || '?'), bus.feed), bus.route?.long ?? net.feeds[bus.feed].name, bus.plate);
-      }
+      tipVehicle = o ? vehicleTip(o, info.x, info.y) : null;
+      renderTip();
     },
   });
   map.addControl(overlay);
 
+  function stationAt(p: { x: number; y: number }, r: number): Station | null {
+    if (!mapReady) return null;
+    const f = map.queryRenderedFeatures(
+      [
+        [p.x - r, p.y - r],
+        [p.x + r, p.y + r],
+      ],
+      { layers: ['station-circle'] },
+    )[0];
+    return f ? (stationByKey.get(String(f.properties?.key)) ?? null) : null;
+  }
+
+  // Look for a station under the pointer at most once a frame.
+  let pointer: { x: number; y: number } | null = null;
+  map.on('mousemove', (e) => {
+    if (!pointer) {
+      requestAnimationFrame(() => {
+        const p = pointer!;
+        pointer = null;
+        const s = stationAt(p, 5);
+        tipStation = s
+          ? {
+              x: p.x,
+              y: p.y,
+              lead: h('span', { class: 'mini-badges' }, ...s.lines.map((l) => badge(l.badge, l.hex, l.ink, 'mini'))),
+              title: s.name,
+              detail: '',
+            }
+          : null;
+        renderTip();
+      });
+    }
+    pointer = { x: e.point.x, y: e.point.y };
+  });
+  map.getCanvasContainer().addEventListener('mouseleave', () => {
+    tipVehicle = tipStation = null;
+    renderTip();
+  });
+
+  // ---------- clicks ----------
+
   // Clicks go through MapLibre's click detection (which already ignores drags), then we ask
-  // deck.gl what is under the pointer.
+  // deck.gl what is under the pointer, then the station layer.
   map.on('click', (e) => {
+    // A tap that stopped the tour only stops the tour.
+    if (performance.now() - tourStoppedAt < 700) return;
     const info = overlay.pickObject({ x: e.point.x, y: e.point.y, radius: 8 });
     const o = info?.object as VehicleInstance | undefined;
-    if (!o) return select(null);
-    select(o.kind === 'train' ? { kind: 'train', id: o.id } : { kind: 'bus', key: o.id });
+    const s = o ? null : stationAt(e.point, phone() ? 12 : 6);
+    if (!o && !s) return panel.dismissSelection();
+    const next: View = o ? (o.kind === 'train' ? { kind: 'train', id: o.id } : { kind: 'bus', key: o.id }) : { kind: 'station', key: s!.key };
+    panel.show(next, { replace: isVehicle(panel.view) || panel.view.kind === 'station' });
+    // On phones the sheet now covers the bottom of the map; bring what was tapped into view.
+    if (phone() && e.point.y > window.innerHeight - covered().bottom - 30) {
+      map.easeTo({ center: e.lngLat, offset: freeOffset(), duration: 700 });
+    }
   });
   map.on('dragstart', () => {
     if (following) setFollowing(false);
@@ -196,45 +296,88 @@ async function main(): Promise<void> {
   // drag interrupted the easing back.
   map.on('moveend', () => {
     const p = map.getPadding();
-    if (!tour.active && (p.top || p.bottom || p.left || p.right)) {
-      map.easeTo({ padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 400 });
-    }
+    if (!tour.active && (p.top || p.bottom || p.left || p.right)) map.easeTo({ padding: NO_PADDING, duration: 400 });
   });
   // Any touch on the map hands the camera back to the user.
   for (const type of ['pointerdown', 'wheel', 'touchstart']) {
-    map.getCanvasContainer().addEventListener(type, () => tour.stop(), { passive: true });
+    map.getCanvasContainer().addEventListener(
+      type,
+      () => {
+        if (!tour.active) return;
+        tour.stop();
+        tourStoppedAt = performance.now();
+      },
+      { passive: true },
+    );
   }
 
+  // ---------- the free part of the map ----------
+
+  const panelEl = document.getElementById('panel')!;
+
+  /** How much of the map the panel covers: its width on the left, or the sheet on phones. */
+  function covered(): { left: number; bottom: number } {
+    if (phone()) {
+      const half = !document.body.classList.contains('sheet-peek') && HALF_SHEET_VIEWS.has(document.body.dataset.view ?? '');
+      // A full-height sheet hides the map; frame things for when it is folded again.
+      return { left: 0, bottom: half ? Math.round(window.innerHeight * 0.5) : panel.peekHeight };
+    }
+    return { left: panel.isOpen ? panelEl.offsetLeft + panelEl.offsetWidth : 0, bottom: 0 };
+  }
+
+  /** Offset from the middle of the map to the middle of its uncovered part. */
+  function freeOffset(): [number, number] {
+    const c = covered();
+    return [c.left / 2, -c.bottom / 2];
+  }
+
+  function fitPadding(): PaddingOptions {
+    const c = covered();
+    return phone() ? { top: 80, bottom: c.bottom + 24, left: 24, right: 24 } : { top: 90, bottom: 80, left: c.left + 56, right: 72 };
+  }
+
+  // ---------- tour ----------
+
   const tour = new Tour(map, {
-    pick: (kind, avoid) => pickTourTarget(kind, avoid),
+    pick: (kind, avoid, line) => pickTourTarget(kind, avoid, line),
     select: (t) => {
-      if (focusLine) focusOnLine(null);
-      select(t.kind === 'train' ? { kind: 'train', id: t.id } : { kind: 'bus', key: t.key });
-      updatePill();
+      tourSelecting = true;
+      const next: View = t.kind === 'train' ? { kind: 'train', id: t.id } : { kind: 'bus', key: t.key };
+      panel.show(next, { replace: isVehicle(panel.view), expand: false });
+      tourSelecting = false;
+      updateCaption();
     },
     onChange: (on) => {
-      ui.setTour(on);
+      controls.setTour(on);
       if (on) {
         following = false;
-        ui.toggleSheet(false);
+        panel.setSheet(false);
       }
-      ui.setCardAction('follow', on || following);
-      updatePill();
+      updateCaption();
+      panel.update();
     },
-    // Chase framing: the vehicle sits low on screen with the track ahead visible above it. On
-    // phones the card covers the bottom half, so the vehicle goes in the top half instead.
-    framing: () =>
-      window.innerWidth <= 760
-        ? { top: 0, bottom: Math.round(window.innerHeight * 0.45), left: 0, right: 0 }
-        : { top: Math.round(window.innerHeight * 0.3), bottom: 0, left: 0, right: 0 },
+    // Chase framing: the vehicle sits low in the free part of the map with the track ahead
+    // visible above it.
+    framing: () => {
+      const c = covered();
+      const height = window.innerHeight;
+      return phone()
+        ? { top: Math.round((height - c.bottom) * 0.22), bottom: c.bottom, left: 0, right: 0 }
+        : { top: Math.round(height * 0.3), bottom: 0, left: c.left, right: 0 };
+    },
   });
 
-  function pickTourTarget(kind: TourTarget['kind'], avoid: Set<string>): TourTarget | null {
+  function pickTourTarget(kind: TourTarget['kind'], avoid: Set<string>, line: string | null): TourTarget | null {
     if (kind === 'train') {
-      if (!prefs.trains) return null;
+      if (!prefs.trains && !line) return null;
       // A moving train with at least five minutes left to run, so the shot doesn't end at a terminus.
       const options = trains.filter(
-        (t) => !avoid.has(t.id) && !t.dwelling && t.speed > 5 && t.pattern.total - t.tau > 300 && inside(t.pattern.path.pointAt(t.d)),
+        (t) =>
+          !avoid.has(t.id) &&
+          !t.dwelling &&
+          t.speed > 5 &&
+          t.pattern.total - t.tau > 300 &&
+          (line ? t.line.id === line : inside(t.pattern.path.pointAt(t.d))),
       );
       const t = options[Math.floor(Math.random() * options.length)];
       return t ? { kind: 'train', id: t.id } : null;
@@ -246,6 +389,31 @@ async function main(): Promise<void> {
     return s ? { kind: 'bus', key: s.bus.key } : null;
   }
 
+  function updateCaption(): void {
+    if (!tour.active) return controls.setCaption(null);
+    const t = tour.current;
+    const ridden = rail.lines.find((l) => l.id === tour.line);
+    let lead: HTMLElement | undefined;
+    let title = ridden ? `Riding the ${ridden.name}` : 'Finding something to follow…';
+    let detail = '';
+    if (t?.kind === 'train') {
+      const train = trains.find((x) => x.id === t.id);
+      if (train) {
+        lead = badge(train.line.badge, train.line.hex, train.line.ink);
+        title = train.line.name;
+        detail = `to ${train.pattern.to}`;
+      }
+    } else if (t?.kind === 'bus') {
+      const bus = tracker.buses.get(t.key);
+      if (bus) {
+        lead = routeBadge(bus.route?.short ?? '?', bus.feed);
+        title = bus.route?.long || net.feeds[bus.feed].name;
+        detail = net.feeds[bus.feed].name;
+      }
+    }
+    controls.setCaption({ lead, title, detail, onStop: () => tour.stop() });
+  }
+
   // ---------- theme ----------
 
   function refreshTheme(): void {
@@ -253,11 +421,10 @@ async function main(): Promise<void> {
     themeAtMs = Date.now();
     applyTheme(map, theme);
     overlay.setProps({ effects: [lightingFor(theme)] });
-    ui.setTheme(theme.palette.daylight > 0.55, theme.palette);
-    ui.setMode(mode);
+    controls.setTheme(theme.palette.daylight > 0.55, theme.palette);
   }
 
-  // ---------- selection ----------
+  // ---------- what the panel shows, on the map ----------
 
   function showShapes(shapes: BusShape[], feed: FeedKey): void {
     const color = cssRgb(BUS_COLORS[feed]);
@@ -279,139 +446,228 @@ async function main(): Promise<void> {
 
   function clearShapes(): void {
     const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
-    (map.getSource('selected-route') as GeoJSONSource | undefined)?.setData(empty);
-    (map.getSource('selected-stops') as GeoJSONSource | undefined)?.setData(empty);
+    (map.getSource('selected-route') as GeoJSONSource).setData(empty);
+    (map.getSource('selected-stops') as GeoJSONSource).setData(empty);
   }
 
-  function dimLines(keep: string | null): void {
-    rail.lines.forEach((l, i) => map.setFeatureState({ source: 'rail-lines', id: i }, { dim: keep !== null && l.id !== keep }));
+  /** Rail lines that stay bright; null when nothing is in focus. */
+  function litLines(): Set<string> | null {
+    if (previewLine) return new Set([previewLine]);
+    switch (view.kind) {
+      case 'line':
+        return new Set([view.id]);
+      case 'station':
+        return new Set(stationByKey.get(view.key)?.lines.map((l) => l.id) ?? []);
+      case 'train':
+        return new Set([view.id.split('.')[0]]);
+      case 'bus':
+      case 'route':
+        return new Set();
+      default:
+        return null;
+    }
   }
 
-  function padding(): { top: number; bottom: number; left: number; right: number } {
-    const wide = window.innerWidth > 900;
-    const sheet = ui.sheetOpen && wide ? 400 : 0;
-    return wide ? { top: 110, bottom: 110, left: 120, right: 80 + sheet } : { top: 150, bottom: 120, left: 24, right: 24 };
+  let dimKey = '';
+  function applyDims(): void {
+    if (!mapReady) return;
+    const lit = litLines();
+    const picked = view.kind === 'station' ? view.key : '';
+    const key = `${lit ? [...lit].join(',') : '*'}|${picked}`;
+    if (key === dimKey) return;
+    dimKey = key;
+    rail.lines.forEach((l, i) => map.setFeatureState({ source: 'rail-lines', id: i }, { dim: !!lit && !lit.has(l.id) }));
+    stations.forEach((s, i) =>
+      map.setFeatureState({ source: 'stations', id: i }, { dim: !!lit && !s.lines.some((l) => lit.has(l.id)), picked: s.key === picked }),
+    );
   }
 
-  function focusOnLine(lineId: string | null): void {
-    focusLine = lineId;
-    ui.setLineActive(lineId);
-    dimLines(lineId);
-    updatePill();
-    const line = rail.lines.find((l) => l.id === lineId);
-    if (!line) return;
-    tour.stop();
-    setFollowing(false);
-    const [sw, ne] = line.patterns[0].path.bounds();
-    map.fitBounds(new LngLatBounds(sw, ne), { padding: padding(), pitch: 50, bearing: map.getBearing(), duration: 1600 });
+  function applyView(): void {
+    if (!mapReady) return;
+    clearShapes();
+    if (view.kind === 'bus') {
+      const bus = tracker.buses.get(view.key);
+      if (bus?.shape) showShapes([bus.shape], bus.feed);
+    } else if (view.kind === 'route') {
+      const route = net.routes.get(view.key);
+      if (route) showShapes(route.shapes, route.feed);
+    }
+    applyDims();
   }
 
-  function showBunch(b: Bunch): void {
-    tour.stop();
-    select({ kind: 'bus', key: b.buses[b.buses.length - 1].key });
-    map.flyTo({ center: b.pos, zoom: Math.max(map.getZoom(), 16.2), pitch: 60, duration: 1800 });
-    if (window.innerWidth <= 760) ui.toggleSheet(false);
+  function moveTo(v: View): void {
+    // The tour frames vehicles with map padding. Camera moves here place things with offsets
+    // instead, so drop any padding it left behind (the flight that follows hides the change).
+    if (!tour.active && v.kind !== 'station' && !isVehicle(v)) map.setPadding(NO_PADDING);
+    if (v.kind === 'line') {
+      const lay = layouts.get(v.id);
+      if (!lay) return;
+      const [sw, ne] = lay.down.path.bounds();
+      map.fitBounds(new LngLatBounds(sw, ne), { padding: fitPadding(), pitch: 50, bearing: map.getBearing(), duration: 1600 });
+    } else if (v.kind === 'station') {
+      const s = stationByKey.get(v.key);
+      if (s) {
+        map.flyTo({
+          center: [s.lng, s.lat],
+          zoom: Math.max(map.getZoom(), 15.4),
+          pitch: Math.max(map.getPitch(), 55),
+          offset: freeOffset(),
+          padding: NO_PADDING,
+          duration: 1600,
+        });
+      }
+    } else if (v.kind === 'route') {
+      const route = net.routes.get(v.key);
+      if (!route) return;
+      const b = new LngLatBounds();
+      for (const s of route.shapes) for (const c of s.path.coords) b.extend(c);
+      if (!b.isEmpty()) map.fitBounds(b, { padding: fitPadding(), pitch: 45, duration: 1500 });
+    } else if (isVehicle(v)) setFollowing(true);
+  }
+
+  function selectedPosition(): LngLat | null {
+    if (view.kind === 'train') {
+      const id = view.id;
+      const t = trains.find((x) => x.id === id);
+      return t ? t.pattern.path.pointAt(t.d) : null;
+    }
+    if (view.kind === 'bus') {
+      const bus = tracker.buses.get(view.key);
+      if (!bus?.reports.length) return null;
+      const nowSec = Date.now() / 1000;
+      return tracker.stateAt(bus, nowSec - DISPLAY_DELAY_S, nowSec).pos;
+    }
+    return null;
   }
 
   function setFollowing(on: boolean): void {
     if (on) tour.stop();
     following = on;
-    ui.setCardAction('follow', on);
     if (on) {
       const p = selectedPosition();
-      if (p) map.easeTo({ center: p, zoom: Math.max(map.getZoom(), 15.8), pitch: 64, duration: 1000 });
+      if (p) {
+        map.easeTo({
+          center: p,
+          zoom: Math.max(map.getZoom(), 15.8),
+          pitch: Math.max(map.getPitch(), 60),
+          offset: freeOffset(),
+          padding: NO_PADDING,
+          duration: 1000,
+        });
+      }
       followEaseUntil = Date.now() + 1050;
     }
+    panel.update();
   }
 
-  function select(sel: Selection, rel?: ReliabilityRoute): void {
-    selection = sel;
-    following = false;
-    routeRel = null;
-    clearShapes();
-    dimLines(focusLine);
-    if (!sel) {
-      ui.closeCard();
-      return;
-    }
-    const follow = {
-      id: 'follow',
-      label: 'Follow',
-      icon: 'follow' as const,
-      pressed: tour.active,
-      onClick: () => setFollowing(!following),
+  // ---------- numbers for the panel ----------
+
+  function liveOnRoute(routeKey: string): number {
+    let n = 0;
+    for (const b of tracker.buses.values()) if (b.route?.key === routeKey && b.reports.length) n++;
+    return n;
+  }
+
+  function lineRows(): LineRow[] {
+    const clock = klClock(Date.now());
+    const byLine = new Map<RailLine, number>();
+    for (const t of trains) byLine.set(t.line, (byLine.get(t.line) ?? 0) + 1);
+    return rail.lines.map((line) => ({
+      line,
+      trains: byLine.get(line) ?? 0,
+      headway: headwayNow(line, clock),
+      liveBuses: line.liveRoute ? liveOnRoute(line.liveRoute) : undefined,
+    }));
+  }
+
+  function lineDetail(id: string): LineDetail | null {
+    const line = rail.lines.find((l) => l.id === id);
+    const lay = layouts.get(id);
+    if (!line || !lay) return null;
+    const clock = klClock(Date.now());
+    const stops = lay.down.stops;
+    const last = stops.length - 1;
+    const upLast = (lay.up?.stops.length ?? 0) - 1;
+    const onLine = trains.filter((t) => t.line === line);
+    const hours = serviceHours(line, clock);
+    return {
+      line,
+      ends: [stops[0].name, stops[last].name],
+      trains: onLine.length,
+      headway: headwayNow(line, clock),
+      hours: hours ? `first ${formatSecOfDay(hours[0])} · last ${formatSecOfDay(hours[1])}` : null,
+      liveBuses: line.liveRoute ? liveOnRoute(line.liveRoute) : undefined,
+      stations: stops.map((stop, i) => {
+        const st = stationOfStop.get(stop.id);
+        const j = lay.upIndex.get(stop.id);
+        // No train leaves a terminus towards the end it is at.
+        const down = line.liveRoute || i === last ? '' : eta(upcomingAt(lay.down, i, clock, 3600, 1)[0]);
+        const up = line.liveRoute || !lay.up || j === undefined || j === upLast ? '' : eta(upcomingAt(lay.up, j, clock, 3600, 1)[0]);
+        return { key: st?.key ?? stop.id, name: stop.name, others: st ? st.lines.filter((l) => l !== line) : [], down, up };
+      }),
+      markers: onLine.flatMap((t) => {
+        const s = t.pattern.stops;
+        const i = t.stopIdx;
+        const j = Math.min(i + 1, s.length - 1);
+        const span = s[j].d - s[i].d;
+        const f = t.dwelling || span <= 0 ? 0 : Math.min(1, Math.max(0, (t.d - s[i].d) / span));
+        const a = lay.index.get(s[i].id);
+        const b = lay.index.get(s[j].id);
+        if (a === undefined || b === undefined) return [];
+        return [{ id: t.id, pos: a + (b - a) * f, down: t.pattern === lay.down, dwelling: t.dwelling }];
+      }),
     };
-    if (sel.kind === 'train') {
-      const t = trains.find((x) => x.id === sel.id);
-      if (!t) return select(null);
-      dimLines(t.line.id);
-      ui.openCard({
-        badge: badge(t.line.badge, t.line.hex, t.line.ink, 'lg glow'),
-        title: t.line.name,
-        subtitle: `To ${t.pattern.to}`,
-        tag: { text: 'Timetable estimate', live: false },
-        actions: [follow, { id: 'line', label: 'Whole line', icon: 'route', onClick: () => focusOnLine(t.line.id) }],
-        onClose: () => select(null),
-      });
-    } else if (sel.kind === 'bus') {
-      const bus = tracker.buses.get(sel.key);
-      if (!bus) return select(null);
-      if (bus.shape) showShapes([bus.shape], bus.feed);
-      ui.openCard({
-        badge: routeBadge(bus.route?.short ?? (bus.routeId || '?'), bus.feed, 'lg'),
-        title: bus.route?.long || net.feeds[bus.feed].name,
-        subtitle: `${net.feeds[bus.feed].name} · ${bus.plate}`,
-        tag: { text: 'Live GPS', live: true },
-        actions: [follow],
-        onClose: () => select(null),
-      });
-    } else {
-      const route = net.routes.get(sel.key);
-      if (!route) return select(null);
-      routeRel = rel ?? null;
-      showShapes(route.shapes, route.feed);
-      fitShapes(route);
-      ui.openCard({
-        badge: routeBadge(route.short, route.feed, 'lg'),
-        title: route.long,
-        subtitle: net.feeds[route.feed].name,
-        tag: { text: 'Reliability', live: false },
-        actions: [],
-        onClose: () => select(null),
-      });
+  }
+
+  function statusLine(nowMs: number): [string, 'on' | 'warn' | 'off'] {
+    const oks = FEEDS.map((f) => tracker.status[f]).filter((s) => s.lastOk);
+    if (!oks.length) {
+      const err = tracker.status.kl.error || tracker.status.feeder.error;
+      return [err ? `Live feed: ${err}` : 'Connecting to the live feed…', 'off'];
     }
-    updateCard(Date.now());
+    const fresh = oks.some((s) => s.ok && nowMs / 1000 - s.headerTs < 180);
+    const newest = Math.max(...oks.map((s) => s.headerTs));
+    const retrying = FEEDS.some((f) => tracker.status[f].error);
+    return [`${formatKlDate(nowMs)} · buses updated ${formatAgo(nowMs / 1000 - newest)}${retrying ? ' · retrying' : ''}`, fresh ? 'on' : 'warn'];
   }
 
-  function fitShapes(route: BusRoute): void {
-    const b = new LngLatBounds();
-    for (const s of route.shapes) for (const c of s.path.coords) b.extend(c);
-    if (!b.isEmpty()) map.fitBounds(b, { padding: { ...padding(), left: window.innerWidth > 900 ? 400 : 24 }, pitch: 45, duration: 1500 });
-  }
+  // ---------- the panel ----------
 
-  function selectedPosition(): LngLat | null {
-    if (selection?.kind === 'train') {
-      const id = selection.id;
+  const host: PanelHost = {
+    counts: () => ({
+      trains: trains.length,
+      kl: feedCounts.kl,
+      feeder: feedCounts.feeder,
+      mix: lineRows().map((r) => ({ color: r.line.hex, count: r.liveBuses ?? r.trains })),
+    }),
+    lineRows,
+    busSummary: () =>
+      FEEDS.map((feed): BusSummary => {
+        const routes = new Set<string>();
+        for (const b of tracker.buses.values()) if (b.feed === feed && b.route) routes.add(b.route.key);
+        return { feed, name: net.feeds[feed].name, buses: feedCounts[feed], routes: routes.size };
+      }),
+    bunches: () => tracker.bunches,
+    reliability: () => reliability,
+    line: lineDetail,
+    station: (key) => {
+      const station = stationByKey.get(key);
+      if (!station) return null;
+      const busLine = station.lines.find((l) => l.liveRoute);
+      return {
+        station,
+        arrivals: arrivalsAt(station, klClock(Date.now()), 3600, 3).map((a) => ({ line: a.line, to: a.pattern.to, times: a.inSec.map(formatMinutes) })),
+        note: busLine ? `The ${busLine.name} runs buses, which are shown live on the map.` : undefined,
+      };
+    },
+    train: (id) => {
       const t = trains.find((x) => x.id === id);
-      return t ? t.pattern.path.pointAt(t.d) : null;
-    }
-    if (selection?.kind === 'bus') {
-      const key = selection.key;
-      return busStates.find((s) => s.bus.key === key)?.pos ?? null;
-    }
-    return null;
-  }
-
-  function updateCard(nowMs: number): void {
-    if (!selection) return;
-    let body: CardBody;
-    if (selection.kind === 'train') {
-      const id = selection.id;
-      const t = trains.find((x) => x.id === id);
-      if (!t) return select(null);
+      if (!t) return null;
       const { prev, ahead, progress } = stopsAhead(t, 4);
       const w = (t.pattern.service[t.service] ?? []).find(([s, e]) => t.dep >= s && t.dep < e);
-      body = {
+      return {
+        line: t.line,
+        to: t.pattern.to,
         timeline: {
           color: t.line.hex,
           from: { name: prev.name, when: t.dwelling ? 'now' : 'left', at: t.dwelling },
@@ -423,17 +679,23 @@ async function main(): Promise<void> {
           ['Every', w ? `${Math.round(w[2] / 60)} min` : '–'],
           ['Terminus', formatSecOfDay(terminusArrival(t))],
         ],
-        note: "Placed from the timetable: Prasarana doesn't publish live train positions yet.",
       };
-    } else if (selection.kind === 'bus') {
-      const key = selection.key;
+    },
+    bus: (key) => {
       const bus = tracker.buses.get(key);
-      if (!bus) return select(null);
-      const state = busStates.find((s) => s.bus.key === key);
+      if (!bus?.reports.length) return null;
+      const nowMs = Date.now();
+      const state = tracker.stateAt(bus, nowMs / 1000 - DISPLAY_DELAY_S, nowMs / 1000);
       const latest = tracker.latest(bus);
-      const sa = tracker.stopsAhead(bus, state?.along ?? null, 3);
+      const sa = tracker.stopsAhead(bus, state.along, 3);
       const hw = bus.shape ? tracker.scheduledHeadwayMin(bus.shape, nowMs) : 0;
-      body = {
+      const feedName = net.feeds[bus.feed].name;
+      return {
+        feed: bus.feed,
+        short: bus.route?.short ?? (bus.routeId || '?'),
+        title: bus.route?.long || feedName,
+        subtitle: `${feedName} · ${bus.plate}`,
+        routeKey: bus.route?.key ?? null,
         timeline: sa
           ? {
               color: cssRgb(BUS_COLORS[bus.feed]),
@@ -447,91 +709,109 @@ async function main(): Promise<void> {
           ['GPS fix', formatAgo(nowMs / 1000 - latest.ts)],
           ['Due every', hw ? `${fmtMin(hw)} min` : '–'],
         ],
-        warn: bus.bunched ? `Bunched: another bus on this route is less than ${BUNCH_M} m away.` : undefined,
-        note: `Shown ${DISPLAY_DELAY_S} s behind live GPS, so it glides between updates.`,
+        bunched: bus.bunched,
       };
-    } else {
-      const route = net.routes.get(selection.key);
-      if (!route) return;
-      const live = [...tracker.buses.values()].filter((b) => b.route === route).length;
-      const r = routeRel;
-      const signed = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtMin(Math.abs(v))} min`;
-      body = {
+    },
+    route: (key) => {
+      const route = net.routes.get(key);
+      if (!route) return null;
+      const nowMs = Date.now();
+      const nowSec = nowMs / 1000;
+      const rel = reliability?.routes.find((r) => r.key === key) ?? null;
+      const due = route.shapes.map((s) => tracker.scheduledHeadwayMin(s, nowMs)).filter((x) => x > 0);
+      const buses = [...tracker.buses.values()].filter((b) => b.route === route && b.reports.length);
+      return {
+        feed: route.feed,
+        short: route.short,
+        title: route.long,
+        subtitle: net.feeds[route.feed].name,
         stats: [
-          ['On the road', String(live)],
-          ['Due every', r ? `${fmtMin(r.promisedMin)} min` : '–'],
-          ['Recorded', r ? `${fmtMin(r.actualMin)} min` : '–'],
-          ['Extra wait', r ? signed(r.ewtMin) : '–'],
-          ['Bunched', r ? `${Math.round(r.bunchedPct)}%` : '–'],
-          ['Gaps', r ? String(r.gaps) : '–'],
+          ['On the road', String(buses.length)],
+          ['Due every', due.length ? `${fmtMin(Math.min(...due))} min` : '–'],
+          ['Recorded gap', rel ? `${fmtMin(rel.actualMin)} min` : '–'],
+          ['Extra wait', rel ? `${signedMin(rel.ewtMin)} min` : '–'],
+          ['Bunched', rel ? `${Math.round(rel.bunchedPct)}%` : '–'],
+          ['Gaps measured', rel ? String(rel.gaps) : '–'],
         ],
-        note: r ? `${r.gaps} gaps between buses measured at ${r.timingPoints} stops.` : undefined,
+        note: rel
+          ? `Reliability from ${rel.gaps} gaps between buses measured at ${rel.timingPoints} stops.`
+          : reliability
+            ? 'Not enough recordings of this route for reliability numbers yet.'
+            : undefined,
+        buses: buses
+          .map((b) => {
+            const state = tracker.stateAt(b, nowSec - DISPLAY_DELAY_S, nowSec);
+            return {
+              key: b.key,
+              plate: b.plate,
+              next: tracker.stopsAhead(b, state.along, 1)?.ahead[0]?.stop.name ?? '',
+              speed: `${Math.round(tracker.latest(b).speedMs * 3.6)} km/h`,
+              bunched: b.bunched,
+            };
+          })
+          .sort((a, b) => a.plate.localeCompare(b.plate)),
       };
-    }
-    ui.updateCard(body);
-  }
-
-  // ---------- top pill ----------
-
-  function lineDetail(line: RailLine, clock = klClock(Date.now())): string {
-    const hw = headwayNow(line, clock);
-    if (line.liveRoute) {
-      const n = [...tracker.buses.values()].filter((b) => b.route?.key === line.liveRoute).length;
-      return `${n} live buses${hw ? ` · every ${fmtMin(hw)} min` : ''}`;
-    }
-    const n = trains.filter((t) => t.line === line).length;
-    return n ? `${n} trains · every ${fmtMin(hw)} min` : 'Not running now';
-  }
-
-  function updatePill(): void {
-    if (tour.active) {
-      let lead: HTMLElement | undefined;
-      let detail = 'finding a vehicle…';
-      if (selection?.kind === 'train') {
-        const id = selection.id;
-        const t = trains.find((x) => x.id === id);
-        if (t) {
-          lead = badge(t.line.badge, t.line.hex, t.line.ink);
-          detail = `${t.line.name} to ${t.pattern.to}`;
-        }
-      } else if (selection?.kind === 'bus') {
-        const bus = tracker.buses.get(selection.key);
-        if (bus) {
-          lead = routeBadge(bus.route?.short ?? '?', bus.feed);
-          detail = bus.route?.long ?? net.feeds[bus.feed].name;
-        }
+    },
+    search: (q) => search.query(q, 12),
+    following: () => following,
+    viewChanged: (v, _how, fly) => {
+      const prev = view;
+      view = v;
+      previewLine = null;
+      if (tour.active && !tourSelecting) {
+        const cur = tour.current;
+        const same = !!cur && ((v.kind === 'train' && cur.kind === 'train' && cur.id === v.id) || (v.kind === 'bus' && cur.kind === 'bus' && cur.key === v.key));
+        if (!same) tour.stop();
       }
-      ui.showPill({ rec: true, lead, title: 'Tour', detail, onClose: () => tour.stop() });
-    } else if (focusLine) {
-      const line = rail.lines.find((l) => l.id === focusLine);
-      if (!line) return ui.showPill(null);
-      ui.showPill({ lead: badge(line.badge, line.hex, line.ink), title: line.name, detail: lineDetail(line), onClose: () => focusOnLine(null) });
-    } else ui.showPill(null);
-  }
+      if (!sameView(prev, v)) following = false;
+      applyView();
+      if (fly) moveTo(v);
+      updateCaption();
+    },
+    follow: (on) => setFollowing(on),
+    showOnMap: (v) => {
+      panel.setSheet(false);
+      moveTo(v);
+    },
+    rideLine: (id) => {
+      if (!trains.some((t) => t.line.id === id)) return;
+      panel.setSheet(false);
+      following = false;
+      tour.start(id);
+    },
+    preview: (id) => {
+      previewLine = id;
+      applyDims();
+    },
+  };
+  const panel = new Panel(host);
 
   // ---------- keyboard ----------
 
   window.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || e.target instanceof HTMLInputElement) return;
-    switch (e.key.toLowerCase()) {
-      case 'escape':
+    if (e.metaKey || e.ctrlKey || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    switch (e.key) {
+      case '/':
+        e.preventDefault();
+        panel.focusSearch();
+        break;
+      case 'Escape':
         if (tour.active) tour.stop();
-        else if (!document.getElementById('layers')!.hidden) ui.toggleLayers(false);
-        else if (ui.sheetOpen) ui.toggleSheet(false);
-        else if (selection) select(null);
-        else if (focusLine) focusOnLine(null);
+        else if (controls.layersOpen) controls.toggleLayers(false);
+        else if (panel.depth > 1) panel.back();
+        else panel.setSheet(false);
         break;
       case 't':
+      case 'T':
         tour.toggle();
         break;
       case 'l':
-        ui.cycleMode();
-        break;
-      case 'i':
-        ui.toggleSheet();
+      case 'L':
+        controls.cycleMode();
         break;
       case 'f':
-        if (selection && selection.kind !== 'route') setFollowing(!following);
+      case 'F':
+        if (isVehicle(view)) setFollowing(!following);
         break;
     }
   });
@@ -540,32 +820,33 @@ async function main(): Promise<void> {
 
   const lastHeader: Record<FeedKey, number> = { kl: 0, feeder: 0 };
   tracker.onChange = () => {
-    ui.setBunches(tracker.bunches);
     let fresh = false;
-    for (const f of ['kl', 'feeder'] as FeedKey[]) {
+    for (const f of FEEDS) {
       if (tracker.status[f].headerTs > lastHeader[f]) {
         lastHeader[f] = tracker.status[f].headerTs;
         fresh = true;
       }
     }
-    if (fresh) ui.pulseLive();
+    if (fresh) panel.pulseLive();
   };
   tracker.start();
   loadJson<ReliabilityJson>('reliability.json')
-    .then((r) => ui.setReliability(r))
-    .catch(() => ui.setReliability(null));
+    .then((r) => (reliability = r))
+    .catch(() => (reliability = null));
 
   map.on('load', () => {
+    mapReady = true;
     // On phones, keep the attribution folded behind its (i) button until tapped.
-    if (window.innerWidth <= 760) document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+    if (phone()) document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
     if (!prefs.buildings) setBuildingsVisible(map, false);
     (map.getSource('rail-lines') as GeoJSONSource).setData(railGeoJson(rail.lines));
-    (map.getSource('stations') as GeoJSONSource).setData(stationsGeoJson(rail));
-    ui.doneLoading();
-    if (!hasView && !reduceMotion) setTimeout(() => map.flyTo({ ...START, duration: 6500, curve: 1.3 }), 400);
+    (map.getSource('stations') as GeoJSONSource).setData(stationsGeoJson(stations));
+    applyView();
+    controls.doneLoading();
+    if (!hasView && !reduceMotion) setTimeout(() => map.flyTo({ ...START, offset: freeOffset(), duration: 6500, curve: 1.3 }), 400);
     // ?tour starts the tour on its own, for leaving the map running on a screen.
     if (new URLSearchParams(location.search).has('tour')) setTimeout(() => tour.start(), hasView || reduceMotion ? 3000 : 8000);
-    requestAnimationFrame(frame);
+    requestAnimationFrame(loop);
   });
 
   // ---------- animation loop ----------
@@ -573,30 +854,34 @@ async function main(): Promise<void> {
   let lastFrame = 0;
   let lastUi = 0;
   let lastSlow = 0;
-  function frame(ts: number): void {
-    requestAnimationFrame(frame);
+  function loop(ts: number): void {
+    requestAnimationFrame(loop);
     if (ts - lastFrame < 15) return; // cap at ~60 fps on high-refresh displays
     const dt = lastFrame ? Math.min(0.1, (ts - lastFrame) / 1000) : 0;
     lastFrame = ts;
     const now = Date.now();
-    const clock = klClock(now);
     const nowSec = now / 1000;
     const busTime = nowSec - DISPLAY_DELAY_S;
 
-    trains = activeTrains(rail.lines, clock);
-    const counts: Record<FeedKey, number> = { kl: 0, feeder: 0 };
+    trains = activeTrains(rail.lines, klClock(now));
+    // The vehicle open in the panel is drawn even when its layer is switched off.
+    const pickedTrain = view.kind === 'train' ? view.id : null;
+    const pickedBus = view.kind === 'bus' ? view.key : null;
+    feedCounts = { kl: 0, feeder: 0 };
     busStates = [];
     for (const bus of tracker.buses.values()) {
       if (!bus.reports.length) continue;
-      counts[bus.feed]++;
-      if (prefs[bus.feed]) busStates.push(tracker.stateAt(bus, busTime, nowSec));
+      feedCounts[bus.feed]++;
+      if (prefs[bus.feed] || bus.key === pickedBus) busStates.push(tracker.stateAt(bus, busTime, nowSec));
     }
 
+    const focusLine = previewLine ?? (view.kind === 'line' ? view.id : null);
+    const focusRoute =
+      !previewLine && view.kind === 'route' ? view.key : (rail.lines.find((l) => l.id === focusLine)?.liveRoute ?? null);
+    const selected: Selected = pickedTrain ? { kind: 'train', id: pickedTrain } : pickedBus ? { kind: 'bus', key: pickedBus } : null;
     const zoom = map.getZoom();
-    const selected: Selected =
-      selection?.kind === 'train' ? { kind: 'train', id: selection.id } : selection?.kind === 'bus' ? { kind: 'bus', key: selection.key } : null;
     const out = scene.build({
-      trains: prefs.trains ? trains : [],
+      trains: prefs.trains ? trains : trains.filter((t) => t.id === pickedTrain),
       buses: busStates,
       bunches: tracker.bunches,
       tracker,
@@ -608,48 +893,35 @@ async function main(): Promise<void> {
       trails: prefs.trails,
       selected,
       focusLine,
-      focusRoute: rail.lines.find((l) => l.id === focusLine)?.liveRoute ?? null,
+      focusRoute,
     });
     overlay.setProps({ layers: out.layers as never });
 
     if (tour.active) tour.frame(now, out.selectedPos, out.selectedHeading);
     else if (following && out.selectedPos && now > followEaseUntil && !map.isZooming()) {
-      // Glide after the vehicle instead of snapping to it.
-      const c = map.getCenter();
-      const k = Math.min(1, dt * 4);
-      map.jumpTo({ center: [c.lng + (out.selectedPos[0] - c.lng) * k, c.lat + (out.selectedPos[1] - c.lat) * k] });
+      // Glide after the vehicle, keeping it in the middle of the part of the map the panel leaves free.
+      const el = map.getContainer();
+      const [ox, oy] = freeOffset();
+      const pt = map.project(out.selectedPos);
+      const dx = pt.x - (el.clientWidth / 2 + ox);
+      const dy = pt.y - (el.clientHeight / 2 + oy);
+      if (Math.abs(dx) + Math.abs(dy) > 0.5) {
+        const c = map.project(map.getCenter());
+        const k = Math.min(1, dt * 4);
+        map.jumpTo({ center: map.unproject([c.x + dx * k, c.y + dy * k]) });
+      }
     }
 
     if (ts - lastUi > 250) {
       lastUi = ts;
-      ui.setClock(now);
-      ui.setStatus(tracker.status, now);
-      updateCard(now);
-      const byLine = new Map<RailLine, number>();
-      for (const t of trains) byLine.set(t.line, (byLine.get(t.line) ?? 0) + 1);
-      const routeCounts = new Map<string, number>();
-      for (const b of tracker.buses.values()) if (b.route) routeCounts.set(b.route.key, (routeCounts.get(b.route.key) ?? 0) + 1);
-      const rows: LineRow[] = rail.lines.map((line) => ({
-        line,
-        trains: byLine.get(line) ?? 0,
-        headway: headwayNow(line, clock),
-        liveBuses: line.liveRoute ? (routeCounts.get(line.liveRoute) ?? 0) : undefined,
-      }));
-      ui.setCounts(
-        trains.length,
-        counts.kl,
-        counts.feeder,
-        rows.map((r) => ({ color: r.line.hex, count: r.liveBuses ?? r.trains })),
-      );
+      panel.setClock(now);
+      const [text, state] = statusLine(now);
+      panel.setStatus(text, state);
+      panel.update();
+      panel.setDockCounts({ trains: trains.length, kl: feedCounts.kl, feeder: feedCounts.feeder, mix: [] });
       if (ts - lastSlow > 1000) {
         lastSlow = ts;
-        const buses: BusSummary[] = (['kl', 'feeder'] as FeedKey[]).map((feed) => {
-          const routes = new Set<string>();
-          for (const b of tracker.buses.values()) if (b.feed === feed && b.route) routes.add(b.route.key);
-          return { feed, name: net.feeds[feed].name, buses: counts[feed], routes: routes.size };
-        });
-        ui.setLineStats(rows, buses);
-        updatePill();
+        updateCaption();
         if (mode === 'auto' && now - themeAtMs > 60_000) refreshTheme();
       }
     }

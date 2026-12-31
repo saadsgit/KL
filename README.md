@@ -6,21 +6,26 @@ A live 3D map of Kuala Lumpur's public transport, in the spirit of [Mini Tokyo 3
 
 ![KL Transit 3D at night](docs/night.jpg)
 
-| Tour mode at night | KLCC by day |
+| The Kelana Jaya Line, live | Tour mode at night |
 | --- | --- |
-| ![The tour's chase camera following a Kelana Jaya Line train](docs/tour.jpg) | ![KLCC by day](docs/day.jpg) |
+| ![The Kelana Jaya Line's diagram: every station with the next train each way, and the line's trains moving along it](docs/line.jpg) | ![The tour's chase camera following a Kelana Jaya Line train](docs/tour.jpg) |
+| **KLCC station by day** | **On a phone** |
+| ![KLCC station's next trains by day](docs/day.jpg) | <img src="docs/phone.jpg" width="220" alt="A Kelana Jaya Line train on a phone, with the panel as a half-height sheet"> |
 
 - **Buses are live.** Every Rapid KL and MRT feeder bus sits at its real GPS position from Prasarana's GTFS-Realtime feed on [data.gov.my](https://developer.data.gov.my/realtime-api/gtfs-realtime). The feed refreshes every 30 s; buses are drawn 60 s behind live so they can glide between reports along their route instead of jumping.
 - **Trains are estimated.** Prasarana publishes no live positions for the LRT, MRT and Monorail, so each train is placed where the timetable says it should be: how often trains run (`frequencies.txt`) plus the running time between stations (`stop_times.txt`), with smooth acceleration and braking. The Sunway BRT runs buses, so it shows live buses.
 - **Light trails.** Every vehicle leaves a streak showing where it was over the last minute or so, like a long-exposure photo. At night they add up into glowing light; the streaks are longer when you zoom out.
-- **Tour.** Press **Tour** (or <kbd>T</kbd>) and the camera rides behind one train or bus after another through central KL. Add `?tour` to the address to start it on its own, for leaving the map on a screen.
+- **One panel for everything.** The panel on the left (a bottom sheet on phones) opens on what is running right now: trains and buses on the road, each line's frequency, bunched buses. From there it drills into lines, stations, trains, buses, bus routes and reliability, with a back button between them, and it takes on the colour of whatever it shows. Fold it away to see the whole map.
+- **Live line diagrams.** Open a line to see every station with the next train in each direction, and the line's trains moving down the diagram as they run. Click a train on it to ride along. Pointing at a line in the list lights it up on the map.
+- **Station departures.** Click a station on the map or in a line, or search for it, to see the next three trains each way on every line that stops there.
+- **Search.** Press <kbd>/</kbd> and type a station, a line code such as KJ, or a bus route such as 300.
+- **Vehicles.** Click a train or bus for its next stops, speed and timetable, with a marker sliding between stops. A beam of light marks it on the map, and it shows through buildings that hide it. **Follow** keeps it in the middle of the map.
+- **Tour.** Press **Tour** (or <kbd>T</kbd>) and the camera rides behind one train or bus after another through central KL. **Ride a train** on a line's page does the same with that line's trains. Add `?tour` to the address to start the tour on its own, for leaving the map on a screen.
 - **3D city** from OpenStreetMap buildings: an ink-blue city under street-light haze at night, a white architectural model by day. In Auto, the colours and light follow the real sun over KL.
-- **Vehicle cards.** Click a train or bus for its next stops, speed and timetable, with a moving marker between stops. A beam of light marks it on the map, and it shows through buildings that hide it. **Follow** keeps it in view.
-- **Line focus.** The line badges on the left (station-sign codes such as KJ and KG) show each line's trains and frequency right now; click one to fade everything else.
-- **Bunching alerts.** Buses on the same route and direction less than 300 m apart right now, listed under Insights and tied together on the map with pulsing red rings.
+- **Bunching alerts.** Buses on the same route and direction less than 300 m apart right now, counted on the panel's front page and tied together on the map with pulsing red rings.
 - **Reliability table.** For each route, the gap between buses the timetable promises vs the gap the live feed actually recorded, plus extra waiting time and how often buses bunched. It needs history, which `pipeline/collector.py` records.
 
-Keyboard: <kbd>T</kbd> tour, <kbd>L</kbd> lighting, <kbd>I</kbd> insights, <kbd>F</kbd> follow, <kbd>Esc</kbd> close.
+Keyboard: <kbd>/</kbd> search, <kbd>T</kbd> tour, <kbd>L</kbd> lighting, <kbd>F</kbd> follow, <kbd>Esc</kbd> back.
 
 The arrival-time prediction model from the original plan is not built yet.
 
@@ -47,7 +52,7 @@ npm run dev        # http://localhost:5173
 
 `npm run build` writes a static site to `web/dist`. There is no backend: the browser reads the live feed straight from data.gov.my, which allows cross-origin requests.
 
-Controls: drag to pan, scroll to zoom, right-drag or Ctrl + drag to tilt and rotate. Click a vehicle for details, then **Follow** to ride along. Click a line badge to focus on it.
+Controls: drag to pan, scroll to zoom, right-drag or Ctrl + drag to tilt and rotate. Click a vehicle or station for details, then **Follow** to ride along. Click a line in the panel for its live diagram.
 
 ## Deploy
 
@@ -100,7 +105,7 @@ Don't ask questions or wait for replies; nobody is watching this run.
 
 `web/public/data/reliability.json` in this repo comes from a 20-minute recording on 30 Dec 2026 (6:20 to 6:40 pm), so treat it as a demo of the method. The app labels it with the hours of data behind it.
 
-![Reliability tab](docs/reliability.jpg)
+![Reliability view](docs/reliability.jpg)
 
 ### How reliability is measured
 
@@ -128,15 +133,18 @@ pipeline/
   reliability.py     SQLite -> web/public/data/reliability.json
   tests/
 web/
-  src/main.ts        app wiring, animation loop, selection, intro flight
-  src/rail.ts        train simulation from the timetable
+  src/main.ts        app wiring: what each panel view shows on the map, camera, animation loop
+  src/panel.ts       the panel: home, line diagrams, stations, vehicles, routes, bunching, reliability
+  src/controls.ts    tour, lighting and layer controls, tour caption, tooltip, page theme
+  src/search.ts      search over lines, stations and bus routes
+  src/dom.ts         small DOM helpers and rolling counters
+  src/rail.ts        train simulation and station departures from the timetable
   src/buses.ts       live feed polling, snapping to routes, interpolation, bunching
   src/gtfsrt.ts      small GTFS-Realtime decoder
   src/vehicles.ts    deck.gl layers: vehicles, light trails, station pings, selection beam
   src/tour.ts        tour mode's chase camera
   src/style.ts       base map style
   src/theme.ts       day, golden hour, dusk and night palettes from the sun position
-  src/ui.ts          panels, cards and the insights sheet
   src/icons.ts       the Lucide icons the interface uses
 ```
 

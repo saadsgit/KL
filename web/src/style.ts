@@ -27,6 +27,8 @@ const zoomed = (stops: [number, number][], base = 1.5): ExpressionSpecification 
 
 const DIMMED: ExpressionSpecification = ['boolean', ['feature-state', 'dim'], false];
 const INTERCHANGE: ExpressionSpecification = ['boolean', ['get', 'interchange'], false];
+/** The station open in the panel. */
+const PICKED: ExpressionSpecification = ['boolean', ['feature-state', 'picked'], false];
 
 const roadLayer = (id: string, classes: string[], minzoom: number, color: (p: Palette) => string, width: [number, number][]): LayerDef => ({
   spec: {
@@ -145,23 +147,33 @@ const TRANSIT_GROUND_LAYERS: LayerDef[] = [
     }),
   },
   {
+    // A soft halo in the line colour around the station open in the panel.
+    spec: { id: 'station-halo', type: 'circle', source: 'stations', minzoom: 10 },
+    paint: (p) => ({
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 10, 13, 18, 16, 34],
+      'circle-color': ['get', 'color'],
+      'circle-blur': 0.7,
+      'circle-opacity': ['case', PICKED, p.daylight > 0.55 ? 0.45 : 0.7, 0],
+    }),
+  },
+  {
     spec: { id: 'station-circle', type: 'circle', source: 'stations', minzoom: 10 },
     paint: (p) => ({
-      // Interchanges are drawn larger, with a neutral ring.
+      // Interchanges are drawn larger, with a neutral ring; the station open in the panel larger still.
       'circle-radius': [
         'interpolate',
         ['linear'],
         ['zoom'],
         10,
-        ['case', INTERCHANGE, 3, 1.8],
+        ['case', PICKED, 4.5, INTERCHANGE, 3, 1.8],
         13,
-        ['case', INTERCHANGE, 5.5, 3.5],
+        ['case', PICKED, 7.5, INTERCHANGE, 5.5, 3.5],
         16,
-        ['case', INTERCHANGE, 9, 7],
+        ['case', PICKED, 12, INTERCHANGE, 9, 7],
       ],
       'circle-color': p.stationFill,
       'circle-stroke-color': ['case', INTERCHANGE, p.label, ['get', 'color']],
-      'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 13, 2, 16, 3],
+      'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, ['case', PICKED, 2, 1], 13, ['case', PICKED, 3, 2], 16, ['case', PICKED, 4, 3]],
       'circle-opacity': ['case', DIMMED, 0.35, 1],
       'circle-stroke-opacity': ['case', DIMMED, 0.35, 1],
     }),

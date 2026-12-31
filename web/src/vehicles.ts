@@ -63,7 +63,7 @@ export interface SceneInput {
   selected: Selected;
   /** When a line is in focus, everything else fades back. */
   focusLine: string | null;
-  /** Bus route key of the focused line, for lines run by buses (Sunway BRT). */
+  /** When a bus route is in focus (or the focused line is run by buses, like the Sunway BRT), its buses stay bright. */
   focusRoute: string | null;
 }
 
@@ -234,6 +234,7 @@ export class VehicleScene {
   build(input: SceneInput): SceneOutput {
     const { trains, buses, mpp, daylight, nowMs } = input;
     const night = daylight < 0.5;
+    const focusing = input.focusLine !== null || input.focusRoute !== null;
     const backdrop: RGB = night ? [12, 17, 30] : [236, 236, 232];
     const instances: VehicleInstance[] = [];
     // The selected vehicle is drawn a second time where buildings hide it, like an x-ray.
@@ -261,7 +262,7 @@ export class VehicleScene {
       const { line, pattern } = t;
       const path = pattern.path;
       const selected = input.selected?.kind === 'train' && input.selected.id === t.id;
-      const faded = input.focusLine !== null && line.id !== input.focusLine && !selected;
+      const faded = focusing && line.id !== input.focusLine && !selected;
       // Cars are the line colour, a touch lighter at night and a touch deeper by day, so you can
       // tell which line a train is on.
       const lit = night ? lighten(line.color, NIGHT_LIFT, 0.95, 1.25) : mix(line.color, [0, 0, 0], 0.06);
@@ -335,7 +336,7 @@ export class VehicleScene {
     const busLen = Math.max(12, 9 * mpp);
     for (const s of buses) {
       const selected = input.selected?.kind === 'bus' && input.selected.key === s.bus.key;
-      const faded = input.focusLine !== null && !selected && s.bus.route?.key !== input.focusRoute;
+      const faded = focusing && !selected && (input.focusRoute === null || s.bus.route?.key !== input.focusRoute);
       const busColor = BUS_COLORS[s.bus.feed];
       const base = night ? nightTone(busColor) : busColor;
       const c = selected ? mixWhite(busColor, night ? 0.75 : 0.6) : faded ? mix(base, backdrop, 0.75) : base;
