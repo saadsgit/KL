@@ -87,10 +87,10 @@ function mix(a: RGB, b: RGB, t: number): RGB {
 }
 
 /**
- * The same hue, made vivid: saturation and lightness are pushed up so even dark line colours
- * (the Sri Petaling maroon, the Sunway teal) glow when light is added at night.
+ * The vehicle colour at night: the same hue and saturation as the line, just a little lighter,
+ * so a car stays recognisably Kelana Jaya red or Sri Petaling maroon against the dark city.
  */
-function vivid([r, g, b]: RGB): RGB {
+function nightTone([r, g, b]: RGB): RGB {
   const R = r / 255;
   const G = g / 255;
   const B = b / 255;
@@ -102,11 +102,10 @@ function vivid([r, g, b]: RGB): RGB {
   let sat = 0;
   if (d > 0) {
     sat = d / (1 - Math.abs(2 * l - 1));
-    h = max === R ? ((G - B) / d) % 6 : max === G ? (B - R) / d + 2 : (R - G) / d + 4;
+    h = max === R ? ((G - B) / d + 6) % 6 : max === G ? (B - R) / d + 2 : (R - G) / d + 4;
   }
-  const S = Math.max(sat, 0.8);
-  const L = Math.min(0.66, Math.max(l, 0.56));
-  const c = (1 - Math.abs(2 * L - 1)) * S;
+  const L = Math.max(l, Math.min(0.6, l + 0.1));
+  const c = (1 - Math.abs(2 * L - 1)) * sat;
   const x = c * (1 - Math.abs((h % 2) - 1));
   const m = L - c / 2;
   const [r1, g1, b1] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
@@ -227,8 +226,6 @@ type BeforeId = { beforeId?: string };
 export class VehicleScene {
   private trails = new PathBuffer();
   private beam = new PathBuffer();
-  /** A path along each vehicle's body, drawn wide and soft at night as a neon glow. */
-  private glow = new PathBuffer();
 
   build(input: SceneInput): SceneOutput {
     const { trains, buses, mpp, daylight, nowMs } = input;
@@ -241,7 +238,6 @@ export class VehicleScene {
     const tethers: Tether[] = [];
     this.trails.reset();
     this.beam.reset();
-    this.glow.reset();
 
     // Train car size grows to a minimum on-screen size when zoomed out, as Mini Tokyo 3D does.
     const carWidth = Math.max(3.2, 5.2 * mpp);
@@ -262,13 +258,10 @@ export class VehicleScene {
       const path = pattern.path;
       const selected = input.selected?.kind === 'train' && input.selected.id === t.id;
       const faded = input.focusLine !== null && line.id !== input.focusLine && !selected;
-      // At night cars are a lighter tint of the line colour so they glow against the dark city;
-      // by day the full colour stands out best against the white buildings.
-      // At night a car is a bright, nearly white core inside a glow of its line colour, like a
-      // neon tube. By day the full line colour stands out best against the white buildings.
-      const lit = night ? mixWhite(vivid(line.color), 0.5) : mix(line.color, [0, 0, 0], 0.06);
-      const color = selected ? mixWhite(line.color, night ? 0.85 : 0.7) : faded ? mix(lit, backdrop, 0.78) : lit;
-      const glowing = night && !faded;
+      // Cars are the line colour, a touch lighter at night and a touch deeper by day, so you can
+      // tell which line a train is on.
+      const lit = night ? nightTone(line.color) : mix(line.color, [0, 0, 0], 0.06);
+      const color = selected ? mixWhite(line.color, night ? 0.75 : 0.7) : faded ? mix(lit, backdrop, 0.78) : lit;
       const carLen = Math.max(line.carLength, 8.5 * mpp);
       const pitch = carLen * 1.07;
       const half = (line.cars - 1) / 2;
@@ -286,18 +279,6 @@ export class VehicleScene {
         };
         instances.push(car);
         if (selected) xray.push(car);
-      }
-      if (glowing) {
-        // The glow follows the track from the back of the last car to the front of the first.
-        const g = vivid(line.color);
-        const reach = half * pitch + carLen * 0.45;
-        const n = line.cars + 1;
-        for (let k = 0; k <= n; k++) {
-          const x = Math.min(path.length, Math.max(0, t.d - reach + (2 * reach * k) / n));
-          const q = sideOffset(path.pointAt(x), path.bearingAt(x, carLen / 2), side);
-          this.glow.push(q[0], q[1], carHeight / 2, g, selected ? 255 : 230, 1);
-        }
-        this.glow.end();
       }
       if (selected) {
         const heading = path.bearingAt(t.d, carLen);
@@ -352,16 +333,8 @@ export class VehicleScene {
       const selected = input.selected?.kind === 'bus' && input.selected.key === s.bus.key;
       const faded = input.focusLine !== null && !selected && s.bus.route?.key !== input.focusRoute;
       const busColor = BUS_COLORS[s.bus.feed];
-      const base = night ? mixWhite(vivid(busColor), 0.45) : busColor;
-      const c = selected ? mixWhite(busColor, night ? 0.85 : 0.6) : faded ? mix(base, backdrop, 0.75) : base;
-      if (night && !faded && !s.stale) {
-        const ahead = offsetM(s.pos, Math.sin(s.heading * DEG) * (busLen / 2), Math.cos(s.heading * DEG) * (busLen / 2));
-        const behind = offsetM(s.pos, -Math.sin(s.heading * DEG) * (busLen / 2), -Math.cos(s.heading * DEG) * (busLen / 2));
-        const g = vivid(busColor);
-        this.glow.push(behind[0], behind[1], busHeight / 2, g, selected ? 255 : 220, 1);
-        this.glow.push(ahead[0], ahead[1], busHeight / 2, g, selected ? 255 : 220, 1);
-        this.glow.end();
-      }
+      const base = night ? nightTone(busColor) : busColor;
+      const c = selected ? mixWhite(busColor, night ? 0.75 : 0.6) : faded ? mix(base, backdrop, 0.75) : base;
       const box: VehicleInstance = {
         kind: 'bus',
         id: s.bus.key,
@@ -412,11 +385,7 @@ export class VehicleScene {
       rings.push({ position: selectedPos, color: [255, 255, 255, Math.round(170 + 70 * pulse)], radius: 16 + 3 * pulse, width: 2 });
     }
 
-    return {
-      layers: this.layers(instances, xray, rings, tethers, input, Math.max(carWidth, busWidth)),
-      selectedPos,
-      selectedHeading,
-    };
+    return { layers: this.layers(instances, xray, rings, tethers, input), selectedPos, selectedHeading };
   }
 
   private busTrail(input: SceneInput, s: BusState, T: number, rear: number, color: RGB, night: boolean, alpha: number, step: number) {
@@ -456,17 +425,10 @@ export class VehicleScene {
     this.trails.end();
   }
 
-  private layers(
-    instances: VehicleInstance[],
-    xray: VehicleInstance[],
-    rings: Ring[],
-    tethers: Tether[],
-    input: SceneInput,
-    vehicleWidth: number,
-  ) {
+  private layers(instances: VehicleInstance[], xray: VehicleInstance[], rings: Ring[], tethers: Tether[], input: SceneInput) {
     const night = input.daylight < 0.5;
     // Light adds up at night, like a long exposure; by day trails blend normally.
-    const glow = night
+    const lightBlend = night
       ? {
           blend: true,
           blendColorSrcFactor: 'src-alpha',
@@ -489,25 +451,8 @@ export class VehicleScene {
         // Round joints overlap their neighbours and show up as beads on a see-through line.
         jointRounded: false,
         capRounded: true,
-        parameters: glow as never,
+        parameters: lightBlend as never,
         visible: this.trails.pathCount > 0,
-      }),
-      // Neon at night: a thin rim of coloured light around each bright vehicle. It fades as you
-      // zoom out, where vehicles crowd together.
-      new FadePathLayer<BeforeId>({
-        id: 'glow',
-        beforeId: VEHICLES_BEFORE_LAYER,
-        data: this.glow.data() as never,
-        _pathType: 'open',
-        getWidth: vehicleWidth * 1.5,
-        widthUnits: 'meters',
-        widthMinPixels: 5,
-        widthMaxPixels: 30,
-        billboard: true,
-        capRounded: true,
-        opacity: Math.min(0.34, Math.max(0.14, 0.14 + (input.zoom - 12) * 0.1)),
-        parameters: glow as never,
-        visible: night && this.glow.pathCount > 0,
       }),
       new SimpleMeshLayer<VehicleInstance, BeforeId>({
         id: 'vehicles',
@@ -518,7 +463,7 @@ export class VehicleScene {
         getOrientation: (d) => [0, d.yaw, 0],
         getScale: (d) => d.scale,
         getColor: (d) => d.color,
-        // Nearly self-lit at night, so the colours stay bright; a little shading keeps the boxes 3D.
+        // Lit almost evenly at night so the colours stay true; a little shading keeps the boxes 3D.
         material: night
           ? { ambient: 0.9, diffuse: 0.3, shininess: 32, specularColor: [60, 60, 60] }
           : { ambient: 0.42, diffuse: 0.55, shininess: 28, specularColor: [70, 70, 70] },
@@ -574,7 +519,7 @@ export class VehicleScene {
         billboard: true,
         capRounded: true,
         opacity: 0.28,
-        parameters: glow as never,
+        parameters: lightBlend as never,
         visible: this.beam.pathCount > 0,
       }),
       new FadePathLayer<BeforeId>({
@@ -586,7 +531,7 @@ export class VehicleScene {
         widthUnits: 'pixels',
         billboard: true,
         capRounded: true,
-        parameters: glow as never,
+        parameters: lightBlend as never,
         visible: this.beam.pathCount > 0,
       }),
     ];
