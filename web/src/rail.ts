@@ -222,3 +222,90 @@ export function headwayNow(line: RailLine, clock: KlClock): number {
 export function terminusArrival(train: Train): number {
   return train.dep + train.pattern.total;
 }
+
+/** A station as riders know it: platforms of several lines with the same name are one station. */
+export interface Station {
+  key: string;
+  name: string;
+  lng: number;
+  lat: number;
+  /** GTFS stop ids of its platforms, e.g. KJ13, AG7 and SP7 for Masjid Jamek. */
+  ids: string[];
+  lines: RailLine[];
+}
+
+export function buildStations(lines: RailLine[], stations: Map<string, StationJson>): Station[] {
+  const byId = new Map(lines.map((l) => [l.id, l]));
+  const out: Station[] = [];
+  for (const s of stations.values()) {
+    // Platforms that share a name and sit within ~150 m of each other are one interchange.
+    const same = out.find((x) => x.name === s.name && Math.abs(x.lng - s.lon) < 0.0015 && Math.abs(x.lat - s.lat) < 0.0015);
+    const its = s.lines.map((id) => byId.get(id)).filter((l): l is RailLine => !!l);
+    if (same) {
+      same.ids.push(s.id);
+      for (const l of its) if (!same.lines.includes(l)) same.lines.push(l);
+    } else out.push({ key: s.id, name: s.name, lng: s.lon, lat: s.lat, ids: [s.id], lines: its });
+  }
+  for (const st of out) st.lines.sort((a, b) => lines.indexOf(a) - lines.indexOf(b));
+  return out;
+}
+
+export interface Arrivals {
+  line: RailLine;
+  pattern: RailPattern;
+  /** Seconds until each of the next trains arrives; 0 while one is at the platform. */
+  inSec: number[];
+}
+
+/**
+ * The next trains at a station in each direction, from the timetable. A train counts until it
+ * leaves the platform. Trains that end their trip here are left out.
+ */
+export function arrivalsAt(station: Station, clock: KlClock, horizonSec = 3600, count = 3): Arrivals[] {
+  const out: Arrivals[] = [];
+  for (const line of station.lines) {
+    if (line.liveRoute) continue;
+    for (const p of line.patterns) {
+      const idx = p.stops.findIndex((s) => station.ids.includes(s.id));
+      if (idx < 0 || idx === p.stops.length - 1) continue;
+      out.push({ line, pattern: p, inSec: upcomingAt(p, idx, clock, horizonSec, count) });
+    }
+  }
+  return out;
+}
+
+/** Seconds until the next trains on a pattern reach its stop `idx`; 0 while one is at the platform. */
+export function upcomingAt(p: RailPattern, idx: number, clock: KlClock, horizonSec = 3600, count = 3): number[] {
+  const stop = p.stops[idx];
+  const times: number[] = [];
+  for (const back of [1, 0]) {
+    const windows = p.service[railServiceKey((clock.weekday + 7 - back) % 7)] ?? [];
+    const t = clock.secOfDay + back * 86400;
+    for (const [start, end, headway] of windows) {
+      if (headway <= 0) continue;
+      const kMin = Math.max(0, Math.ceil((t - stop.dep - start) / headway));
+      const kMax = Math.floor((t + horizonSec - stop.arr - start) / headway);
+      for (let k = kMin; k <= kMax; k++) {
+        const dep = start + k * headway;
+        if (dep >= end) break;
+        times.push(Math.max(0, dep + stop.arr - t));
+      }
+    }
+  }
+  times.sort((a, b) => a - b);
+  return times.slice(0, count);
+}
+
+/** First and last departure of today's service on a line, as seconds after midnight. */
+export function serviceHours(line: RailLine, clock: KlClock): [number, number] | null {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const p of line.patterns) {
+    for (const [start, end, headway] of p.service[railServiceKey(clock.weekday)] ?? []) {
+      first = Math.min(first, start);
+      // The last train leaves at the last multiple of the headway before the window closes.
+      last = Math.max(last, start + Math.floor((end - start - 1) / Math.max(1, headway)) * headway);
+    }
+  }
+  return Number.isFinite(first) ? [first, last] : null;
+}
