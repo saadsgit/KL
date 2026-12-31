@@ -1,0 +1,33 @@
+{
+  "name": "kl-transit-3d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@deck.gl/core": "~9.4.3",
+    "@deck.gl/layers": "~9.4.3",
+    "@deck.gl/maplibre": "~9.4.3",
+    "@deck.gl/mesh-layers": "~9.4.3",
+    "@fontsource-variable/geist": "^6.0.2",
+    "@fontsource-variable/geist-mono": "^6.0.2",
+    "@fontsource-variable/unbounded": "^6.0.2",
+    "@luma.gl/core": "~9.4.2",
+    "@luma.gl/engine": "~9.4.2",
+    "@luma.gl/gltf": "~9.4.2",
+    "@luma.gl/shadertools": "~9.4.2",
+    "@math.gl/sun": "^4.1.1",
+    "lucide": "^1.97.0",
+    "maplibre-gl": "^6.23.1",
+    "pbf": "^4.0.2"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vite": "^8.4.6"
+  }
+}

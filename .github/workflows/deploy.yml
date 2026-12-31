@@ -1,0 +1,81 @@
+# Builds the web app on every pull request. On pushes to main it also publishes the build to
+# the gh-pages branch, which GitHub Pages serves at https://saadsgit.github.io/KL/.
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install and build
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # Pull requests stop after the build; only main goes live.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the built site to the gh-pages branch
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
+    steps:
+      - name: Check out the gh-pages branch
+        uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: site
+
+      - name: Clear the previous build
+        working-directory: site
+        run: git rm -rq --ignore-unmatch .
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
+
+      - name: Commit and push
+        working-directory: site
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          touch .nojekyll # serve the files as they are, without a Jekyll build
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Site unchanged."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Deploy ${SHA::7}"
+          git push origin HEAD:gh-pages

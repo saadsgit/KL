@@ -1,0 +1,10 @@
+node_modules/
+web/dist/
+pipeline/.venv/
+pipeline/raw/
+pipeline/data/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.qa/
+.DS_Store
