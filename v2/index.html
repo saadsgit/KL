@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#070b14" />
+    <title>KL Transit 3D · Kuala Lumpur's trains and buses, live in 3D</title>
+    <meta
+      name="description"
+      content="A live 3D map of Kuala Lumpur's public transport: Rapid KL and MRT feeder buses at their real GPS positions, LRT, MRT and Monorail trains from the timetable, bus bunching alerts and route reliability."
+    />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <script type="module" crossorigin src="./assets/index-wsBSD5HD.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-wAyBd8Lc.css">
+  </head>
+  <body data-theme="dark">
+    <div id="map" aria-label="3D map of Kuala Lumpur public transport"></div>
+    <div class="vignette" aria-hidden="true"></div>
+
+    <header class="brand">
+      <div class="brand-row">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="m1" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" stop-color="#d50032" stop-opacity="0" />
+              <stop offset="1" stop-color="#ff3b5c" />
+            </linearGradient>
+            <linearGradient id="m2" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" stop-color="#ffcd00" stop-opacity="0" />
+              <stop offset="1" stop-color="#ffd84d" />
+            </linearGradient>
+            <linearGradient id="m3" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" stop-color="#38bdf8" stop-opacity="0" />
+              <stop offset="1" stop-color="#7dd3fc" />
+            </linearGradient>
+          </defs>
+          <rect width="32" height="32" rx="9" fill="#0b1020" />
+          <path d="M5 20 15 10" stroke="url(#m1)" stroke-width="3" stroke-linecap="round" />
+          <path d="M7 27 21 13" stroke="url(#m2)" stroke-width="3" stroke-linecap="round" />
+          <path d="M14 28 25 17" stroke="url(#m3)" stroke-width="3" stroke-linecap="round" />
+          <circle cx="15" cy="10" r="1.9" fill="#fff" />
+          <circle cx="21" cy="13" r="1.9" fill="#fff" />
+          <circle cx="25" cy="17" r="1.9" fill="#fff" />
+        </svg>
+        <div class="wordmark"><b>KL</b><span>Transit 3D</span></div>
+      </div>
+      <div class="clock" aria-label="Time in Kuala Lumpur">
+        <span id="clock-hm">--:--</span><span id="clock-s">--</span>
+      </div>
+      <p class="status"><span class="live-dot" id="live"></span><span id="status-text">Connecting to the live feed…</span></p>
+    </header>
+
+    <nav class="rail" id="rail" aria-label="Rail lines"></nav>
+
+    <div class="toolbar" role="toolbar" aria-label="Map controls">
+      <button type="button" class="tb" id="btn-tour" aria-pressed="false" title="Tour the city (T)">
+        <i data-icon="play"></i><span class="tb-label">Tour</span>
+      </button>
+      <div class="seg" role="radiogroup" aria-label="Lighting">
+        <button type="button" role="radio" data-mode="auto" title="Follow the sun over KL (L)"><i data-icon="auto"></i></button>
+        <button type="button" role="radio" data-mode="day" title="Day"><i data-icon="sun"></i></button>
+        <button type="button" role="radio" data-mode="night" title="Night"><i data-icon="moon"></i></button>
+      </div>
+      <button type="button" class="tb mode-cycle" id="btn-mode" title="Lighting (L)" aria-label="Lighting">
+        <i data-icon="auto"></i>
+      </button>
+      <button type="button" class="tb" id="btn-layers" aria-expanded="false" aria-controls="layers" title="Layers">
+        <i data-icon="layers"></i><span class="sr">Layers</span>
+      </button>
+      <button type="button" class="tb" id="btn-insights" aria-expanded="false" aria-controls="sheet" title="Insights (I)">
+        <i data-icon="chart"></i><span class="tb-label">Insights</span><b class="tb-badge" id="tb-badge"></b>
+      </button>
+    </div>
+
+    <div class="popover" id="layers" role="dialog" aria-label="Layers" hidden>
+      <label class="switch"><input type="checkbox" data-pref="trains" checked /><span>Trains</span></label>
+      <label class="switch"><input type="checkbox" data-pref="kl" checked /><span>Rapid KL buses</span></label>
+      <label class="switch"><input type="checkbox" data-pref="feeder" checked /><span>MRT feeder buses</span></label>
+      <label class="switch"><input type="checkbox" data-pref="trails" checked /><span>Light trails</span></label>
+      <label class="switch"><input type="checkbox" data-pref="buildings" checked /><span>3D buildings</span></label>
+    </div>
+
+    <div class="pill-top" id="pill-top" hidden></div>
+
+    <div class="island" id="island">
+      <div class="dna" id="dna" aria-hidden="true"></div>
+      <div class="stat" title="LRT, MRT and Monorail trains, placed from the timetable">
+        <i data-icon="train"></i><b id="n-trains">–</b><span>trains</span>
+      </div>
+      <div class="stat kl" title="Rapid KL buses at their live GPS positions">
+        <i data-icon="bus"></i><b id="n-kl">–</b><span>Rapid KL</span>
+      </div>
+      <div class="stat feeder" title="MRT feeder buses at their live GPS positions">
+        <i data-icon="bus"></i><b id="n-feeder">–</b><span>feeder</span>
+      </div>
+      <button type="button" class="stat bunch" id="btn-bunch" title="Buses bunched together right now">
+        <i data-icon="alert"></i><b id="n-bunch">0</b><span>bunched</span>
+      </button>
+    </div>
+
+    <section class="card" id="card" aria-live="polite" hidden></section>
+
+    <aside class="sheet" id="sheet" aria-label="Insights" aria-hidden="true">
+      <div class="sheet-head">
+        <nav class="tabs" role="tablist">
+          <button type="button" role="tab" data-tab="lines" aria-selected="true">Lines</button>
+          <button type="button" role="tab" data-tab="bunching" aria-selected="false">Bunching <b class="count" id="tab-bunch">0</b></button>
+          <button type="button" role="tab" data-tab="reliability" aria-selected="false">Reliability</button>
+          <button type="button" role="tab" data-tab="about" aria-selected="false">About</button>
+        </nav>
+        <button type="button" class="icon-btn" id="sheet-close" aria-label="Close"><i data-icon="close"></i></button>
+      </div>
+      <section class="tab" data-tab="lines" id="tab-lines"></section>
+      <section class="tab" data-tab="bunching" hidden>
+        <p class="lede">
+          Buses on the same route and direction less than 300&nbsp;m apart right now. Whoever waits behind them usually
+          waits much longer.
+        </p>
+        <ol class="rows bunches" id="bunch-list"></ol>
+      </section>
+      <section class="tab" data-tab="reliability" id="reliability" hidden></section>
+      <section class="tab about" data-tab="about" hidden>
+        <p>
+          <b>Buses</b> are at their real GPS positions from Prasarana's GTFS-Realtime feed on
+          <a href="https://developer.data.gov.my/realtime-api/gtfs-realtime" target="_blank" rel="noopener">data.gov.my</a>,
+          which updates every 30&nbsp;s. They're drawn a minute behind live so they can glide along their route between
+          updates.
+        </p>
+        <p>
+          <b>Trains</b> are estimates. Prasarana publishes no live train positions, only how often trains run and how long
+          they take between stations, so each train is where the timetable says it should be. The Sunway BRT runs buses, so
+          it shows live buses.
+        </p>
+        <p>
+          <b>Light trails</b> show where each vehicle was over the last minute or so. <b>Reliability</b> compares the gap
+          between buses the timetable promises with the gap the live feed recorded.
+        </p>
+        <p>
+          <b>3D city</b> from OpenStreetMap via OpenFreeMap. In Auto, the colours and light follow the real sun over Kuala
+          Lumpur.
+        </p>
+        <h3>Shortcuts</h3>
+        <dl class="keys">
+          <dt><kbd>T</kbd></dt>
+          <dd>Start or stop the tour</dd>
+          <dt><kbd>L</kbd></dt>
+          <dd>Switch lighting</dd>
+          <dt><kbd>I</kbd></dt>
+          <dd>Show or hide insights</dd>
+          <dt><kbd>F</kbd></dt>
+          <dd>Follow the selected vehicle</dd>
+          <dt><kbd>Esc</kbd></dt>
+          <dd>Close and stop</dd>
+        </dl>
+        <p class="muted">
+          Inspired by Mini Tokyo 3D. Code on
+          <a href="https://github.com/saadsgit/KL" target="_blank" rel="noopener">GitHub</a>.
+        </p>
+      </section>
+    </aside>
+
+    <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+
+    <div class="loading" id="loading">
+      <svg class="loading-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M5 20 15 10" stroke="#ff3b5c" />
+        <path d="M7 27 21 13" stroke="#ffd84d" />
+        <path d="M14 28 25 17" stroke="#7dd3fc" />
+      </svg>
+      <p class="loading-title"><b>KL</b> Transit 3D</p>
+      <p class="loading-text" id="loading-text">Loading Kuala Lumpur…</p>
+    </div>
+
+  </body>
+</html>
